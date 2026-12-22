@@ -78,32 +78,7 @@ export class App {
 		}
 	]);
 
-	events = signal<CalendarEvent[]>([
-		{
-			title: "Testberg 1",
-			id: "001",
-			resourceId: "1",
-			startDate: new Date(),
-			endDate: new Date(),
-			slots:0,
-		},
-		{
-			title: "Testberg 2",
-			id: "011",
-			resourceId: "3",
-			startDate: new Date("2026-09-03 15:00"),
-			endDate: new Date("2026-09-03 16:30"),
-			slots:10,
-		},
-		{
-			title: "Testberg 2",
-			id: "011",
-			resourceId: "62",
-			startDate: new Date(),
-			endDate: new Date(),
-			slots:0,
-		},
-	]);
+	events = signal<CalendarEvent[]>(this.generateEvents(40));
 
 	date = signal(new Date());
 
@@ -121,5 +96,33 @@ export class App {
 
 	@ViewChild("calendar", { static: false }) calendar!: NgxEpochxDayCalendar;
 	constructor() { }
+
+	// Fills every resource with events spread over the current day
+	private generateEvents(eventsPerResource: number): CalendarEvent[] {
+		const minutesInADay = 1440;
+		const colors = ["#f59e0b", "#ef4444", "#22c55e", "#3b82f6", "#a855f7"];
+
+		return this.resources().flatMap((resource, resourceIndex) =>
+			Array.from({ length: eventsPerResource }, (_, i): CalendarEvent => {
+				const duration = 30 + ((i + resourceIndex) % 4) * 30;
+				const start = Math.floor((i * (minutesInADay - 121)) / eventsPerResource);
+
+				const startDate = new Date();
+				startDate.setHours(0, start, 0, 0);
+				const endDate = new Date();
+				endDate.setHours(0, start + duration, 0, 0);
+
+				return {
+					id: `${resource.id}-${i}`,
+					title: `Event ${resource.id}-${i}`,
+					resourceId: resource.id,
+					startDate,
+					endDate,
+					color: colors[i % colors.length],
+					slots: 10,
+				};
+			})
+		);
+	}
 
 }
