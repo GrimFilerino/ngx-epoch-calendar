@@ -5,12 +5,12 @@ Copyright (c) 2026 Grimfilerino
 
 <div class="my-calendar relative w-full h-full bg">
 	@if(calendarSettings()) {
-    <div #calendarInner class="calendar-inner overflow-scroll relative w-full h-full" (scroll)="onCalendarScroll()">
+    <div #calendarInner class="calendar-inner overflow-scroll relative w-full h-full">
 		@if(times() && resources()){
         <!-- Resource labels -->
-		<div #resourceList class="resources bg-white w-50 h-full border-b border-t border-neutral-200 sticky left-0 z-40">
+		<div #resourceList class="resources bg-white w-50 max-content border-b border-t border-neutral-200 sticky left-0 z-40">
             <!-- Top Resoruce Label -->
-            <div #resourceTitle class="bg-white text-center">
+            <div #resourceTitle class="bg-white text-center sticky z-9999 top-0">
                 <span class="font-bold text-lg text">{{ resourceLabelText() }}</span>
             </div>
 
@@ -52,7 +52,7 @@ Copyright (c) 2026 Grimfilerino
                     @for(resource of getResourcesInGroup(group.id); track resource.id; let i = $index) {
                     <div id="{{resource.id}}"
                         class="resource relative bg-white border-t border-neutral-200"
-                        [ngStyle]="{ 'height': getResourceHeight(resource.id, 'GROUPED') + 'px', 'z-index': (20 + i) }">
+                        [ngStyle]="{ 'height': getResourceHeight(resource.id) + 'px', 'z-index': (20 + i) }">
 						@if(!resourceTemplate() && resource.title) {
 							<div class="resource-label flex items-center pl-2 bg-white text-lg sticky h-full">
 								<i class="ph" [ngClass]="{
@@ -117,6 +117,7 @@ Copyright (c) 2026 Grimfilerino
 							name="event"
 							[id]="event.id"
 							class="event" 
+							(click)="eventClicked.emit({eventId: event.id, resourceId: resource.id})"
                             [ngStyle]="event.style"
 							[attr.data-resource-id]="resource.id" 
 							[attr.data-lane]="event.lane" 
@@ -152,10 +153,10 @@ Copyright (c) 2026 Grimfilerino
                     <!-- Events for resources in groups -->
 					@if(group.expanded) {
 						@for(resource of getResourcesInGroup(group.id); track resource.id){
-                        <div id="{{resource.id}}" class="event-resource-row border-t border-neutral-200 relative" 
-						[ngStyle]="{ 'height' : getResourceHeight(resource.id, 'GROUPED') + 'px' }" >
+                        <div #eventRow id="{{resource.id}}" class="event-resource-row border-t border-neutral-200 relative" 
+						[ngStyle]="{ 'height' : getResourceHeight(resource.id) + 'px' }" >
 
-                            <div name="event-lane" class="event-lane absolute top-0 left-0 grid"
+                            <div name="event-lane" class="event-lane absolute top-0 left-0 grid" 
                                 [style]="getEventGridStyle(calendarInner.scrollWidth, resourceList.clientWidth)">
 								@if(resource?.availability?.enabled) {
 									@for(time of times(); track time) {
@@ -175,7 +176,8 @@ Copyright (c) 2026 Grimfilerino
 									[attr.data-resource-id]="resource.id" 
 									[attr.data-lane]="event.lane" 
 									class="event" 
-									[ngStyle]="event.style" 
+									[ngStyle]="event.style"
+									(click)="eventClicked.emit({eventId: event.id, resourceId: resource.id})"
 									[style.gridRow]="event.lane">
 
 									@if(!eventTemplate() && event.title) {
@@ -207,13 +209,15 @@ Copyright (c) 2026 Grimfilerino
 
         </div>
 
-        <!-- Time indicator line -->
-        <div #timeline class="timeline absolute top-6 h-full z-30 w-5 border-l border-red-500 content-[' '] transition-all duration-300"
-            [style.left.px]="timeLineOffset()"
-            [style.height.px]="timeLineHeight()"
-            [style.top.px]="resourceLabelHeight()">
-            <i class="ph time-indicator relative -top-3 text-red-500!">caret-down</i>
-        </div>
+			<!-- Time indicator line -->
+			@if(isToday) {
+			<div #timeline class="timeline absolute h-full z-30 w-5 border-l border-red-500 content-[' '] transition-all duration-300"
+				[style.left.px]="timeLineOffset()"
+				[style.height.px]="timeLineHeight()"
+				[style.top.px]="resourceLabelHeight()">
+				<span class="w-max rounded-2xl bg-red-500 text-xs text-white p-1 pl-2 pr-2 absolute top-0 -translate-x-6 -translate-y-6">{{ currentTime() | formatTimeslot:(calendarSettings().locale ?? 'en')}}</span>	
+			</div>
+			}
 		}
     </div>
 	}

@@ -3,12 +3,12 @@ MIT License
 Copyright (c) 2026 Grimfilerino 
 */
 
-import { Component, OnInit, TemplateRef, ElementRef, computed, signal, AfterViewInit, OnDestroy, effect, input, output, viewChild, viewChildren, inject, ChangeDetectorRef, untracked } from '@angular/core';
+import { Component, OnInit, TemplateRef, ElementRef, computed, signal, AfterViewInit, OnDestroy, effect, input, output, viewChild, viewChildren, inject, ChangeDetectorRef, untracked, afterRenderEffect, resource, linkedSignal } from '@angular/core';
 import { CalendarEvent, CalendarEventClicked, CalendarResource, CalendarResourceGroup, CalendarSettings, CalendarDragEvent } from '../../interfaces/calendar';
 import { CommonModule } from '@angular/common';
 import { FormatTimeSlotPipe } from '../../pipes/format';
 import { TimeSlot } from '../../types';
-import { addDurationToTimeslot } from '../../utils';
+import { addDurationToTimeslot, padTime } from '../../utils';
 import { DateTime } from 'luxon';
 
 export const MINUTES_IN_A_DAY = 1440;
@@ -51,6 +51,26 @@ export class NgxEpochxDayCalendar implements OnInit, AfterViewInit, OnDestroy {
 
 	private _hasBusinessHoursToday = signal(false);
 
+	private visibleRows = signal<Set<string>>(new Set());
+
+	private visibleRange = signal(
+		{ start: 0, end: MINUTES_IN_A_DAY },
+		{ equal: (a, b) => a.start === b.start && a.end === b.end }
+	);
+
+	private resourceLaneCount = computed<Map<string, number>>(() => {
+		let lanes = new Map<string, number>();
+
+		for (let event of this.eventsAtCurrentDate()) {
+			let currentValue = lanes.get(event.resourceId) ?? 0;
+			lanes.set(event.resourceId, Math.max(event.lane, currentValue));
+		}
+
+		return lanes;
+	});
+
+	private now = signal(DateTime.now());
+
 	// === Public signals === //
 	public readonly timeLineHeight = this._timeLineHeight;
 	public readonly timeLineOffset = this._timeLineOffset.asReadonly();
@@ -63,6 +83,8 @@ export class NgxEpochxDayCalendar implements OnInit, AfterViewInit, OnDestroy {
 	public readonly resourceLabelText = this._resourceLabelText.asReadonly();
 
 	public collapsedResources = signal<Set<string>>(new Set());
+
+	public currentTime = computed(() => this.now().toFormat("HH:mm"));
 
 	// === Inputs === //
 	date = input.required<Date>();
@@ -93,33 +115,72 @@ export class NgxEpochxDayCalendar implements OnInit, AfterViewInit, OnDestroy {
 
 	eventsUngrouped = viewChildren<ElementRef<HTMLDivElement>>('eventUngrouped');
 	eventsGrouped = viewChildren<ElementRef<HTMLDivElement>>('eventGrouped');
-	
+
 	eventRows = viewChildren<ElementRef<HTMLDivElement>>('eventRow');
 
-	// === Private varibles ===//
+	// === Private varibles === //
 	private todaysBusinessHours: { [time: string]: boolean } = {};
-	private visibleRows = signal<Set<string>>(new Set());
-	private visibleRange = signal({ start: 0, end: MINUTES_IN_A_DAY });
+	private timeLineUpdate: any;
+
+	// === Private linked signals === //
+	private eventHeight = signal<Map<string, number>>(new Map());
 
 	constructor() {
+		afterRenderEffect({
+			read: () => {
+				if (!this._hasRendered()) {
+					return;
+				}
+
+				const eventElements = [
+					...this.eventsGrouped().map(el => el.nativeElement),
+					...this.eventsUngrouped().map(el => el.nativeElement)
+				];
+
+				let heights = new Map(this.eventHeight());
+				let changed = false
+
+				for (let eventElement of eventElements) {
+					let resourceId = eventElement.dataset['resourceId']!;
+
+					let height = heights.get(resourceId) ?? 0;
+					if (eventElement.clientHeight > height) {
+						heights.set(resourceId, eventElement.clientHeight);
+						changed = true;
+					}
+				}
+
+				if (changed) {
+					this.eventHeight.set(heights);
+				}
+
+			}
+		});
+
+
 		effect(() => {
 			const date = this.date();
 			const events = this.events();
 			const rendered = this._hasRendered();
 
 			if (date && events && rendered) {
-				this.eventsAtCurrentDate.set(events.filter(
+				let filteredEvents = events.filter(
 					(event: CalendarEvent) => {
 						return DateTime.fromJSDate(event.startDate).hasSame(DateTime.fromJSDate(date), "day")
 							|| DateTime.fromJSDate(event.endDate).hasSame(DateTime.fromJSDate(date), "day");
 					})
-					.map((event) => Object.assign({}, event, { lane: 0 }, { style: this.getEventStyle(event) })));
+					.map((event) => Object.assign({}, event, { lane: 0 }, { style: this.getEventStyle(event) }));
+
+				let assignedEvents = this.assignLanes(filteredEvents);
+
+				this.eventsAtCurrentDate.set(assignedEvents);
+
 				this.calculateBusinessHours();
 			}
 		});
 
 		effect(onCleanup => {
-			if (this._hasRendered()){
+			if (this._hasRendered()) {
 				const root = untracked(this.calendarInner)?.nativeElement;
 				const observer = new IntersectionObserver((entries: IntersectionObserverEntry[]) => {
 					this.visibleRows.update((old: Set<string>): Set<string> => {
@@ -136,8 +197,15 @@ export class NgxEpochxDayCalendar implements OnInit, AfterViewInit, OnDestroy {
 
 				}, { root, rootMargin: '200px 0px' });
 
+				const onScroll = () => this.updateVisibleRange();
+
+				root.addEventListener('scroll', onScroll, { passive: true })
+
 				this.eventRows().forEach(row => observer.observe(row.nativeElement));
-				onCleanup(() => observer.disconnect());
+				onCleanup(() => {
+					root.removeEventListener('scroll', onScroll);
+					observer.disconnect()
+				});
 			}
 		});
 	}
@@ -164,6 +232,10 @@ export class NgxEpochxDayCalendar implements OnInit, AfterViewInit, OnDestroy {
 			}
 
 			this.generateTimeslots();
+			this.timeLineUpdate = setInterval(() => {
+				this.now.set(DateTime.now());
+				this._timeLineOffset.set(this.currentTimeInPixels);
+			}, 60_000);
 		}
 	}
 
@@ -188,6 +260,7 @@ export class NgxEpochxDayCalendar implements OnInit, AfterViewInit, OnDestroy {
 					this._resourceLabelHeight.set(this.resourceTitle().nativeElement.clientHeight);
 					this._timeslotsHeight.set(this.timeslots().nativeElement.clientHeight);
 					this._timeLineOffset.set(this.currentTimeInPixels);
+					this.updateVisibleRange();
 				}
 			}
 
@@ -203,6 +276,7 @@ export class NgxEpochxDayCalendar implements OnInit, AfterViewInit, OnDestroy {
 
 	ngOnDestroy(): void {
 		this.resizeObserver.disconnect();
+		clearInterval(this.timeLineUpdate);
 	}
 
 	// === Private Functions === //
@@ -218,11 +292,13 @@ export class NgxEpochxDayCalendar implements OnInit, AfterViewInit, OnDestroy {
 		const width = calendar.clientWidth - this.resourceList().nativeElement.clientWidth;
 
 		//makes events not pop in to exsistance so they smoothly is added to calendar
-		const buffer = 120;
+		const buffer = 60;
+		const start = calendar.scrollLeft / pixelsPerMinute;
+		const end = (calendar.scrollLeft + width) / pixelsPerMinute;
 
 		this.visibleRange.set({
-			start: calendar.scrollLeft / pixelsPerMinute - buffer,
-			end: (calendar.scrollLeft + width) / pixelsPerMinute + buffer,
+			start: Math.floor(start / 60) * 60 - buffer,
+			end: Math.floor(end / 60) * 60 + buffer,
 		});
 	}
 
@@ -269,50 +345,26 @@ export class NgxEpochxDayCalendar implements OnInit, AfterViewInit, OnDestroy {
 		}
 	}
 
-	private assignLanes(events: ExtendedCalendarEvent[]): { events: ExtendedCalendarEvent[], lanes: any[] } {
-		const lanes: any[] = [];
+	private assignLanes(events: ExtendedCalendarEvent[]): ExtendedCalendarEvent[] {
+		let sortedEvents = events.sort((a, b) => a.startDate.getTime() - b.startDate.getTime());
 
-		let overlaps = (a: ExtendedCalendarEvent, b: ExtendedCalendarEvent): boolean => {
-			const aStart = DateTime.fromJSDate(a.startDate);
-			const aEnd = DateTime.fromJSDate(a.endDate);
-			const bStart = DateTime.fromJSDate(b.startDate);
-			const bEnd = DateTime.fromJSDate(b.endDate);
-			return (aStart < bEnd && aEnd > bStart);
-		}
+		for (const resource of this.resources()) {
+			let resourceEvents = sortedEvents.filter(e => e.resourceId == resource.id);
+			let lanes: Date[] = [];
 
+			for (const event of resourceEvents) {
+				let lane = lanes.findIndex(endDate => endDate <= event.startDate);
 
-		for (const event of events) {
-			event.lane = 0;
-			let placed = false;
-
-			let resource = this.resources().find(r => r.id == event.resourceId);
-
-
-			for (let i: number = 0; i < lanes.length; i++) {
-				if (!overlaps(event, lanes[i][lanes[i].length - 1])) {
-					lanes[i].push(event);
-					event.lane = i + 1;
-
-					placed = true;
-					break;
+				if (lane == -1) {
+					lane = lanes.length;
 				}
-			}
 
-			if (!placed) {
-				lanes.push([event]);
-				event.lane = lanes.length;
-			}
-
-
-			if (resource?.availability?.enabled) {
-				event.lane += 1;
+				lanes[lane] = event.endDate;
+				event.lane = lane + 1 + (resource.availability?.enabled ? 1 : 0);
 			}
 		}
 
-		return {
-			events,
-			lanes
-		};
+		return events;
 	}
 
 
@@ -342,10 +394,6 @@ export class NgxEpochxDayCalendar implements OnInit, AfterViewInit, OnDestroy {
 
 	public getTimeslotBusinessHour(time: TimeSlot): any {
 		return this.todaysBusinessHours[time];
-	}
-
-	public onCalendarScroll(): void {
-		this.updateVisibleRange();
 	}
 
 	public get currentTimeInPixels(): number {
@@ -483,64 +531,20 @@ export class NgxEpochxDayCalendar implements OnInit, AfterViewInit, OnDestroy {
 			return toMinutes(_event.startDate) < end && toMinutes(_event.endDate) > start && _event.resourceId == resourceId;
 		});
 
-		return this.assignLanes(events).events;
+		return events;
 	}
 
 	public getCalendarWidth() {
 		return `${this.timeslots().nativeElement.clientWidth}px`;
 	}
 
-	public getResourceHeight(resourceId: string, eventType: "GROUPED" | "UNGROUPED" = "UNGROUPED") {
-		let height = 0;
-		let availabilityHeight = 0;
-		let resource = this.resources().find(r => r.id == resourceId);
-		const collapsed = this.collapsedResources();
 
-		const eventTemplate = this.eventTemplate();
+	public getResourceHeight(resourceId: string) {
+		const resource = this.resources().find(r => r.id == resourceId);
+		const lanes = (this.resourceLaneCount().get(resourceId) ?? 1) - (resource?.availability?.enabled ? 1 : 0);
+		const laneHeight = this.eventHeight().get(resourceId) ?? 48;
 
-		if (resource?.availability?.enabled) {
-			availabilityHeight = 18; //18px 
-		}
-
-		const events = eventType === "GROUPED" ? this.eventsGrouped() : this.eventsUngrouped();
-
-		let laneHeight: { [lane: string]: number } = {};
-		for (const event of events) {
-			const element = event.nativeElement;
-
-			if (element.getAttribute('data-resource-id') !== resourceId) {
-				continue;
-			}
-
-			let lane = element.getAttribute('data-lane');
-
-			if (!lane) {
-				continue;
-			}
-
-			if (!laneHeight[lane]) {
-				laneHeight[lane] = element.clientHeight;
-				continue;
-			}
-
-			if (laneHeight[lane] < element.clientHeight) {
-				laneHeight[lane] = element.clientHeight;
-			}
-		}
-
-		for (let [_, value] of Object.entries(laneHeight)) {
-			height += value;
-		}
-
-		if (height == 0) {
-			if (!this.calendarSettings().enableResourceCollapse || !collapsed.has(resourceId)) {
-				height = eventTemplate ? 28 : 48;
-			} else {
-				height = 28;
-			}
-		}
-
-		return height + availabilityHeight;
+		return lanes * laneHeight + (resource?.availability?.enabled ? 18 : 0);
 	}
 
 	private generateTimeslots() {
@@ -634,5 +638,9 @@ export class NgxEpochxDayCalendar implements OnInit, AfterViewInit, OnDestroy {
 
 	public getResourceCollapsedStatus(resourceId: string): boolean {
 		return this.collapsedResources().has(resourceId);
+	}
+
+	public get isToday() {
+		return DateTime.fromJSDate(this.date()).hasSame(DateTime.now(), 'day');
 	}
 }
