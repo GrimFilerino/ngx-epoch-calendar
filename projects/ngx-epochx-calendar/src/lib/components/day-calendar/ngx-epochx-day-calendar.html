@@ -8,7 +8,7 @@ Copyright (c) 2026 Grimfilerino
     <div #calendarInner class="calendar-inner overflow-scroll relative w-full h-full" (scroll)="onCalendarScroll()">
 		@if(times() && resources()){
         <!-- Resource labels -->
-		<div #resourceList class="resources bg-white w-50 h-full border-b border-t border-neutral-200 sticky left-0" [style.z-index]="resourceListAboveTimeline() ? 40 : 20">
+		<div #resourceList class="resources bg-white w-50 h-full border-b border-t border-neutral-200 sticky left-0 z-40">
             <!-- Top Resoruce Label -->
             <div #resourceTitle class="bg-white text-center">
                 <span class="font-bold text-lg text">{{ resourceLabelText() }}</span>
@@ -17,9 +17,8 @@ Copyright (c) 2026 Grimfilerino
             <!-- Ungrouped resource labels -->
             @for(resource of getResourcesWithNoGroup(); track resource.id; let i = $index) {
 				<div id="{{resource.id}}"
-					class="resource relative bg-white border-t border-neutral-200 before:content-[''] before:block before:w-(--before-width) 
-					before:-translate-y-px before:relative before:left-full before:border-t before:border-neutral-200 z-20"
-					[ngStyle]="{ '--before-width': timeslots.clientWidth + 'px', 'height': getResourceHeight(resource.id) + 'px', 'z-index': (20 + i) }">
+					class="resource relative bg-white border-t border-neutral-200"
+					[ngStyle]="{ 'height': getResourceHeight(resource.id) + 'px', 'z-index': (20 + i) }">
 					@if(!resourceTemplate() && resource.title) {
 						<div class="resource-label flex items-center pl-2 bg-white text-lg sticky h-full">
 							<i class="ph" [ngClass]="{
@@ -41,9 +40,7 @@ Copyright (c) 2026 Grimfilerino
             <!-- Grouped resources labels -->
             @for(group of resourceGroups(); track group.id) {
             <div class="resource-groups">
-                <div class="group-label relative font-bold bg-neutral-200 border-t border-neutral-200 before:content-[''] before:block before:w-(--before-width) 
-				before:-translate-y-px before:relative before:left-full before:border-t before:border-neutral-200 z-20"
-                    [ngStyle]="{ '--before-width': timeslots.clientWidth  + 'px'}">
+                <div class="group-label relative font-bold bg-neutral-200 border-t border-neutral-200 z-20 h-7.5">
                     <div class="content flex items-center">
                         <i class="ph text-lg" (click)="group.expanded = !group.expanded" >{{group.expanded ? 'caret-down' : 'caret-up'}}</i>
                         <span class="text-lg">{{ group.title }}</span>
@@ -54,9 +51,8 @@ Copyright (c) 2026 Grimfilerino
                 @if(group.expanded) {
                     @for(resource of getResourcesInGroup(group.id); track resource.id; let i = $index) {
                     <div id="{{resource.id}}"
-                        class="resource relative bg-white border-t border-neutral-200 before:content-['']  before:block before:w-(--before-width) 
-						before:-translate-y-px before:relative before:left-full before:border-t before:border-neutral-200"
-                        [ngStyle]="{ '--before-width':timeslots.clientWidth + 'px', 'height': getResourceHeight(resource.id, 'GROUPED') + 'px', 'z-index': (20 + i) }">
+                        class="resource relative bg-white border-t border-neutral-200"
+                        [ngStyle]="{ 'height': getResourceHeight(resource.id, 'GROUPED') + 'px', 'z-index': (20 + i) }">
 						@if(!resourceTemplate() && resource.title) {
 							<div class="resource-label flex items-center pl-2 bg-white text-lg sticky h-full">
 								<i class="ph" [ngClass]="{
@@ -101,7 +97,8 @@ Copyright (c) 2026 Grimfilerino
 
 				<!-- Ungrouped reasources and their events -->
 				@for(resource of getResourcesWithNoGroup(); track resource.id) {
-                <div id="{{resource.id}}" class="event-resource-row relative" [ngStyle]="{ 'height' : getResourceHeight(resource.id) + 'px' }">
+                <div #eventRow id="{{resource.id}}" class="event-resource-row relative border-t border-neutral-200" 
+				[ngStyle]="{ 'height' : getResourceHeight(resource.id) + 'px' }">
                     <div name="event-lane" class="event-lane absolute top-0 left-0 grid" 
 					[style]="getEventGridStyle(calendarInner.scrollWidth, resourceList.clientWidth)">
 						@if(resource?.availability?.enabled) {
@@ -119,7 +116,7 @@ Copyright (c) 2026 Grimfilerino
                         <div #eventUngrouped 
 							name="event"
 							[id]="event.id"
-							class="event absolute" 
+							class="event" 
                             [ngStyle]="event.style"
 							[attr.data-resource-id]="resource.id" 
 							[attr.data-lane]="event.lane" 
@@ -155,7 +152,7 @@ Copyright (c) 2026 Grimfilerino
                     <!-- Events for resources in groups -->
 					@if(group.expanded) {
 						@for(resource of getResourcesInGroup(group.id); track resource.id){
-                        <div id="{{resource.id}}" class="event-resource-row relative" 
+                        <div id="{{resource.id}}" class="event-resource-row border-t border-neutral-200 relative" 
 						[ngStyle]="{ 'height' : getResourceHeight(resource.id, 'GROUPED') + 'px' }" >
 
                             <div name="event-lane" class="event-lane absolute top-0 left-0 grid"
@@ -177,7 +174,7 @@ Copyright (c) 2026 Grimfilerino
 									[id]="event.id"
 									[attr.data-resource-id]="resource.id" 
 									[attr.data-lane]="event.lane" 
-									class="event absolute" 
+									class="event" 
 									[ngStyle]="event.style" 
 									[style.gridRow]="event.lane">
 
