@@ -8,7 +8,7 @@
       "node"
     ],
     "paths": {
-      "ngx-epochx-calendar": ["../../dist/ngx-epochx-calendar"]
+      "@yret1/ngx-epoch-calendar": ["../ngx-epochx-calendar/src/public-api.ts"]
     }
   },
   "include": [

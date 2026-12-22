@@ -20,8 +20,8 @@
 	display: flex;
 	flex: none;
 	align-items: center;
-	background: var(--epochx-header-background, #fff);
-	border-bottom: 1px solid var(--epochx-grid-strong, #d1d5db);
+	background: var(--epochx-header-background, var(--epochx-background, #fff));
+	border-bottom: 1px solid var(--epochx-grid-strong, var(--epochx-grid, #d1d5db));
 }
 
 .epochx-mobile-step {
@@ -31,7 +31,7 @@
 	width: 44px;
 	height: 44px;
 	padding: 0;
-	color: inherit;
+	color: var(--epochx-icon, inherit);
 	background: none;
 	border: 0;
 	cursor: pointer;
@@ -81,7 +81,7 @@
 	font: inherit;
 	color: inherit;
 	background: transparent;
-	border: 1px solid var(--epochx-grid-strong, #d1d5db);
+	border: 1px solid var(--epochx-grid-strong, var(--epochx-grid, #d1d5db));
 	border-radius: 22px;
 	cursor: pointer;
 }
@@ -108,13 +108,12 @@
 	flex: 1;
 	min-height: 0;
 	padding-bottom: env(safe-area-inset-bottom);
-	overflow: hidden auto;
+	overflow: auto;
 	overscroll-behavior: contain;
 	touch-action: pan-y pinch-zoom;
 }
 
 .epochx-mobile-scroller-sideways {
-	overflow-x: auto;
 	touch-action: pan-x pan-y pinch-zoom;
 }
 
@@ -129,7 +128,7 @@
 	z-index: 2;
 	flex: none;
 	background: var(--epochx-background, #fff);
-	border-right: 1px solid var(--epochx-grid-strong, #d1d5db);
+	border-right: 1px solid var(--epochx-grid-strong, var(--epochx-grid, #d1d5db));
 	box-sizing: border-box;
 }
 
@@ -140,6 +139,7 @@
 	line-height: 16px;
 	font-variant-numeric: tabular-nums;
 	text-align: center;
+	white-space: nowrap;
 	transform: translateY(-50%);
 }
 
@@ -173,7 +173,7 @@
 	background-image:
 		repeating-linear-gradient(
 			to bottom,
-			var(--epochx-grid-strong, #d1d5db) 0 1px,
+			var(--epochx-grid-strong, var(--epochx-grid, #d1d5db)) 0 1px,
 			transparent 1px var(--epochx-hour-height)
 		),
 		repeating-linear-gradient(
@@ -220,9 +220,12 @@
 	overflow: hidden;
 	font-size: 13px;
 	line-height: 17px;
-	background: var(--epochx-header-background, #f3f4f6);
-	border: 1px solid var(--epochx-grid-strong, #d1d5db);
-	border-left: 4px solid var(--epochx-grid-strong, #d1d5db);
+	background: var(
+		--epochx-event-background,
+		color-mix(in srgb, var(--epochx-text, #1f2937) 8%, var(--epochx-background, #fff))
+	);
+	border: 1px solid var(--epochx-grid-strong, var(--epochx-grid, #d1d5db));
+	border-left: 4px solid var(--epochx-grid-strong, var(--epochx-grid, #d1d5db));
 	border-radius: 4px;
 }
 

@@ -39,7 +39,7 @@
 	<div
 		#scroller
 		class="epochx-mobile-scroller"
-		[class.epochx-mobile-scroller-sideways]="scrollsSideways()"
+		[class.epochx-mobile-scroller-sideways]="pansSideways()"
 		role="region"
 		tabindex="0"
 		[attr.aria-label]="activeResource()?.title"
@@ -51,13 +51,13 @@
 			[style.--epochx-timeslot-height]="timeslotHeight() + 'px'"
 		>
 			<div class="epochx-mobile-gutter" [style.width.px]="gutterWidth + availabilityWidth()">
-				@for (label of timeLabels(); track label.text) {
+				@for (label of timeLabels(); track label.minute) {
 					<span class="epochx-mobile-time" [style.top.px]="label.top" [style.width.px]="gutterWidth">{{
 						label.text
 					}}</span>
 				}
 
-				@for (item of availability(); track item.segment.startMinute) {
+				@for (item of availability(); track $index) {
 					<div
 						[class]="item.segment.cssClass"
 						class="epochx-availability"
@@ -80,7 +80,7 @@
 					<p class="epochx-mobile-empty">{{ emptyLabel() }}</p>
 				}
 
-				@for (card of visibleCards(); track card.event.id) {
+				@for (card of visibleCards(); track card.key) {
 					<div
 						class="epochx-event"
 						role="button"
@@ -91,6 +91,8 @@
 						[style.top.px]="card.top"
 						[style.width.px]="card.width"
 						[style.height.px]="card.height"
+						(focusin)="focusedCardKey.set(card.key)"
+						(focusout)="focusedCardKey.set(null)"
 						(click)="openEvent(card.event)"
 						(keydown.enter)="onCardKeydown($event, card.event)"
 						(keydown.space)="onCardKeydown($event, card.event)"

@@ -15,6 +15,8 @@ Copyright (c) 2026 Grimfilerino
 	display: block;
 	width: 100%;
 	height: 100%;
+	/* Without a bounded height nothing scrolls inside, and every row would count as visible. */
+	max-height: 100dvh;
 	color: var(--epochx-text, #000);
 	background-color: var(--_epochx-background);
 }
@@ -24,7 +26,10 @@ Copyright (c) 2026 Grimfilerino
 	box-sizing: border-box;
 	width: 100%;
 	height: 100%;
+	max-height: inherit;
 	overflow: auto;
+	/* Chrome drops fewer frames when the scroller itself is opaque. */
+	background-color: var(--_epochx-background);
 	isolation: isolate;
 }
 

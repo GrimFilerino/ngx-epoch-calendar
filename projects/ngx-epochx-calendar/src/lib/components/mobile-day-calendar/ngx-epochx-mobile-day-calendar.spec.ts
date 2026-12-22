@@ -4,11 +4,16 @@ import { CalendarEvent, CalendarEventClicked, CalendarResource, CalendarSettings
 import { NgxEpochxMobileDayCalendar } from './ngx-epochx-mobile-day-calendar';
 
 const VIEWPORT = { width: 375, height: 600 };
-const LANE_VIEWPORT_WIDTH = 375 - 48;
+const LANE_VIEWPORT_WIDTH = 375 - 56;
 
 const observers = { active: 0 };
 
+let notifyResize = (): void => {};
+
 class ResizeObserverStub {
+	constructor(callback: () => void) {
+		notifyResize = callback;
+	}
 	observe(): void {
 		observers.active++;
 	}
@@ -68,6 +73,7 @@ class Host {
 describe('NgxEpochxMobileDayCalendar', () => {
 	let fixture: ComponentFixture<Host>;
 	let host: Host;
+	let viewport = VIEWPORT;
 
 	const all = (selector: string): HTMLElement[] =>
 		Array.from((fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>(selector));
@@ -98,15 +104,28 @@ describe('NgxEpochxMobileDayCalendar', () => {
 	};
 	const pressedChip = (): string | undefined =>
 		all('.epochx-mobile-chip[aria-pressed="true"] .epochx-mobile-chip-title')[0]?.textContent?.trim();
-	const pointer = (type: string, target: HTMLElement, x: number, y: number, pointerType = 'touch'): void => {
-		target.dispatchEvent(
-			new PointerEvent(type, { bubbles: true, isPrimary: true, pointerId: 1, pointerType, clientX: x, clientY: y }),
-		);
+	const touch = (type: string, target: HTMLElement, clientX: number, clientY: number, fingers = 1): void => {
+		const point = { clientX, clientY };
+		const touches = type === 'touchstart' ? Array.from({ length: fingers }, () => point) : [];
+		target.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { touches, changedTouches: [point] }));
 	};
-	const drag = (target: HTMLElement, x: number, y: number, pointerType = 'touch'): void => {
-		pointer('pointerdown', target, 200, 200, pointerType);
-		pointer('pointerup', target, 200 + x, 200 + y, pointerType);
+	const drag = (target: HTMLElement, x: number, y: number): void => {
+		touch('touchstart', target, 200, 200);
+		touch('touchend', target, 200 + x, 200 + y);
 		target.click();
+	};
+	const scroller = (): HTMLElement => one('.epochx-mobile-scroller');
+	const scrollTo = async (position: { top?: number; left?: number }): Promise<void> => {
+		scroller().scrollTop = position.top ?? scroller().scrollTop;
+		scroller().scrollLeft = position.left ?? scroller().scrollLeft;
+		scroller().dispatchEvent(new Event('scroll'));
+		await nextFrame();
+		await fixture.whenStable();
+	};
+	const resize = async (size: { width: number; height: number }): Promise<void> => {
+		viewport = size;
+		notifyResize();
+		await fixture.whenStable();
 	};
 	const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
 	const render = async (events: CalendarEvent[] = []): Promise<void> => {
@@ -117,9 +136,10 @@ describe('NgxEpochxMobileDayCalendar', () => {
 	beforeEach(() => {
 		vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-01-01T12:00:00Z') });
 		vi.stubGlobal('ResizeObserver', ResizeObserverStub);
-		vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(VIEWPORT.width);
-		vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(VIEWPORT.height);
+		vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => viewport.width);
+		vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => viewport.height);
 		observers.active = 0;
+		viewport = VIEWPORT;
 		fixture = TestBed.createComponent(Host);
 		host = fixture.componentInstance;
 	});
@@ -200,15 +220,21 @@ describe('NgxEpochxMobileDayCalendar', () => {
 			expect([overlap('a', 'b'), overlap('b', 'c'), overlap('a', 'c')]).toEqual([false, false, false]);
 		});
 
-		it('scrolls sideways instead of drawing slivers, and leaves swipes to the browser', async () => {
+		it('scrolls sideways instead of drawing slivers', async () => {
 			await render(['a', 'b', 'c', 'd'].map((id) => booking(id, '01:00', '02:00')));
 
 			expect(box('b').right - box('b').left).toBe(96);
 			expect(one('.epochx-mobile-lanes').style.width).toBe(`${4 * 96}px`);
+		});
 
-			pointer('pointerdown', card('a'), 200, 200);
-			pointer('pointerup', card('a'), 50, 200);
-			expect(host.selected()).toBeNull();
+		it('keeps bookings with the same id apart', async () => {
+			const warn = vi.spyOn(console, 'warn');
+			const error = vi.spyOn(console, 'error');
+			await render([booking('a', '01:00', '02:00'), booking('a', '03:00', '04:00')]);
+
+			expect(all('[data-event-id="a"]')).toHaveLength(2);
+			expect(warn).not.toHaveBeenCalled();
+			expect(error).not.toHaveBeenCalled();
 		});
 
 		it('emits once per tap', async () => {
@@ -230,7 +256,7 @@ describe('NgxEpochxMobileDayCalendar', () => {
 			press(' ');
 
 			expect(host.clicks).toHaveLength(2);
-			expect(card('a').getAttribute('aria-label')).toBe('Booking a, 01:00–02:00');
+			expect(card('a').getAttribute('aria-label')).toBe('Booking a, 1:00am–2:00am');
 		});
 
 		it('renders custom templates with their context', async () => {
@@ -262,31 +288,156 @@ describe('NgxEpochxMobileDayCalendar', () => {
 			await fixture.whenStable();
 			expect(host.selected()).toBe('lane-2');
 
-			drag(one('.epochx-mobile-scroller'), 80, 10);
+			drag(scroller(), 80, 10);
 			await fixture.whenStable();
 			expect(host.selected()).toBe('lane-1');
 			expect(host.clicks).toEqual([]);
 		});
 
 		it.each([
-			['short', -50, 0, 'touch'],
-			['mostly vertical', -80, 90, 'touch'],
-			['mouse', -120, 0, 'mouse'],
-		])('ignores a %s drag', async (_, x, y, pointerType) => {
+			['short', -50, 0],
+			['mostly vertical', -80, 90],
+		])('ignores a %s drag', async (_, x, y) => {
 			await render();
-			drag(one('.epochx-mobile-scroller'), x, y, pointerType);
+			drag(scroller(), x, y);
 
 			expect(host.selected()).toBeNull();
 		});
 
-		it('ignores a gesture the browser took over for scrolling', async () => {
+		it('ignores two fingers and touches that scrolled the day', async () => {
 			await render();
-			const scroller = one('.epochx-mobile-scroller');
-			pointer('pointerdown', scroller, 200, 200);
-			pointer('pointercancel', scroller, 150, 200);
-			pointer('pointerup', scroller, 50, 200);
+			touch('touchstart', scroller(), 200, 200, 2);
+			touch('touchend', scroller(), 50, 200);
+
+			touch('touchstart', scroller(), 200, 200);
+			scroller().scrollTop += 60;
+			touch('touchend', scroller(), 50, 200);
 
 			expect(host.selected()).toBeNull();
+		});
+
+		describe('next to a cluster that scrolls sideways', () => {
+			beforeEach(async () => {
+				vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(4 * 96 + 56);
+				host.selected.set('lane-2');
+				await render([
+					...['a', 'b', 'c', 'd'].map((id) => booking(id, '01:00', '02:00', 'lane-2')),
+					booking('later', '14:00', '15:00', 'lane-2'),
+				]);
+				await scrollTo({ top: 0 });
+			});
+
+			it('leaves swipes to the browser while there is something to scroll to', async () => {
+				drag(scroller(), -100, 0);
+				expect(host.selected()).toBe('lane-2');
+
+				await scrollTo({ left: 30 });
+				drag(scroller(), -100, 0);
+				drag(scroller(), 100, 0);
+				expect(host.selected()).toBe('lane-2');
+			});
+
+			it('changes resource when swiping outwards at an edge', async () => {
+				drag(scroller(), 100, 0);
+				await fixture.whenStable();
+				expect(host.selected()).toBe('lane-1');
+
+				host.selected.set('lane-2');
+				await fixture.whenStable();
+				await scrollTo({ left: 4 * 96 + 56 - VIEWPORT.width });
+				drag(scroller(), -100, 0);
+				expect(host.selected()).toBe('lane-3');
+			});
+
+			it('changes resource when the cluster is out of view', async () => {
+				await scrollTo({ top: 1200 });
+				expect(scroller().classList).not.toContain('epochx-mobile-scroller-sideways');
+
+				drag(scroller(), -100, 0);
+				expect(host.selected()).toBe('lane-3');
+			});
+		});
+	});
+
+	describe('scroll position', () => {
+		const today = new Date('2026-03-10T12:00:00Z');
+		const startAt = (time: Date): void => {
+			fixture.destroy();
+			vi.setSystemTime(time);
+			fixture = TestBed.createComponent(Host);
+			host = fixture.componentInstance;
+		};
+		const nowTop = 12 * 96 - VIEWPORT.height / 3;
+
+		it('opens other days just above the first booking', async () => {
+			await render([booking('b', '18:00', '19:00'), booking('a', '15:00', '16:00')]);
+
+			expect(scroller().scrollTop).toBe(15 * 96 - 12);
+		});
+
+		it('opens an empty day at 08:00 and moves to bookings that load later', async () => {
+			await render();
+			expect(scroller().scrollTop).toBe(8 * 96 - 12);
+
+			await render([booking('a', '15:00', '16:00')]);
+			expect(scroller().scrollTop).toBe(15 * 96 - 12);
+		});
+
+		it('does not move for late bookings after the user scrolled', async () => {
+			await render();
+			await scrollTo({ top: 300 });
+			await render([booking('a', '15:00', '16:00')]);
+
+			expect(scroller().scrollTop).toBe(300);
+		});
+
+		it('opens today at the current time, also when the date changes to it', async () => {
+			startAt(today);
+			host.date.set(new Date('2026-03-12T00:00:00Z'));
+			await render();
+			expect(scroller().scrollTop).toBe(8 * 96 - 12);
+
+			host.date.set(today);
+			await fixture.whenStable();
+			expect(scroller().scrollTop).toBe(nowTop);
+		});
+
+		it('leaves the position alone once the host has scrolled', async () => {
+			startAt(today);
+			host.date.set(new Date('2026-03-12T00:00:00Z'));
+			await render();
+
+			host.date.set(today);
+			host.calendar().scrollToTime('10:00');
+			await fixture.whenStable();
+			expect(scroller().scrollTop).toBe(10 * 96 - 12);
+
+			host.date.set(new Date('2026-03-13T00:00:00Z'));
+			await fixture.whenStable();
+			host.calendar().scrollToTime('11:00');
+			await fixture.whenStable();
+			expect(scroller().scrollTop).toBe(11 * 96 - 12);
+		});
+
+		it('applies a scroll requested while hidden at the first measurement', async () => {
+			viewport = { width: 0, height: 0 };
+			await render([booking('a', '15:00', '16:00')]);
+			host.calendar().scrollToTime('20:00');
+			expect(scroller().scrollTop).toBe(0);
+
+			await resize(VIEWPORT);
+			expect(scroller().scrollTop).toBe(20 * 96 - 12);
+		});
+
+		it('centres the selected chip when it is first shown', async () => {
+			viewport = { width: 0, height: 0 };
+			vi.spyOn(HTMLElement.prototype, 'offsetLeft', 'get').mockReturnValue(900);
+			vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(75);
+			await render();
+			one('.epochx-mobile-chips').scrollLeft = 0;
+
+			await resize(VIEWPORT);
+			expect(one('.epochx-mobile-chips').scrollLeft).toBe(900 - (VIEWPORT.width - 75) / 2);
 		});
 	});
 
@@ -304,11 +455,10 @@ describe('NgxEpochxMobileDayCalendar', () => {
 			expect(before.length).toBeGreaterThan(0);
 			expect(before.length).toBeLessThan(400);
 
-			const scroller = one('.epochx-mobile-scroller');
-			scroller.scrollTop = 1500;
-			scroller.dispatchEvent(new Event('scroll'));
+			scroller().scrollTop = 1500;
+			scroller().dispatchEvent(new Event('scroll'));
+			// Rendered within the scroll frame, without waiting for Angular.
 			await nextFrame();
-			await fixture.whenStable();
 
 			const after = all('.epochx-event');
 			expect(after.length).toBeLessThan(400);
@@ -316,15 +466,27 @@ describe('NgxEpochxMobileDayCalendar', () => {
 			expect(Math.min(...bottoms)).toBeGreaterThan(1000);
 		});
 
+		it('keeps the focused card while it is scrolled out of view', async () => {
+			await render([booking('a', '01:00', '02:00'), booking('b', '20:00', '21:00')]);
+			card('a').focus();
+			await scrollTo({ top: 1800 });
+			expect(document.activeElement).toBe(card('a'));
+
+			one('.epochx-mobile-next').focus();
+			await fixture.whenStable();
+			expect(all('.epochx-event').map((element) => element.dataset['eventId'])).toEqual(['b']);
+			expect(document.activeElement).toBe(one('.epochx-mobile-next'));
+		});
+
 		it('scrolls to a time', async () => {
-			await render([booking('late', '20:00', '21:00')]);
-			expect(all('.epochx-event')).toHaveLength(0);
+			await render([booking('early', '01:00', '02:00'), booking('late', '20:00', '21:00')]);
+			expect(all('.epochx-event').map((element) => element.dataset['eventId'])).toEqual(['early']);
 
 			host.calendar().scrollToTime('20:00');
 			await fixture.whenStable();
 
-			expect(one('.epochx-mobile-scroller').scrollTop).toBe(20 * 96 - 12);
-			expect(all('.epochx-event')).toHaveLength(1);
+			expect(scroller().scrollTop).toBe(20 * 96 - 12);
+			expect(all('.epochx-event').map((element) => element.dataset['eventId'])).toEqual(['late']);
 		});
 	});
 
@@ -334,7 +496,7 @@ describe('NgxEpochxMobileDayCalendar', () => {
 
 			expect(all('.epochx-now')).toHaveLength(0);
 			expect(one('.epochx-mobile-empty').textContent).toBe('No bookings');
-			expect(all('.epochx-mobile-time').slice(0, 2).map((element) => element.textContent)).toEqual(['00:00', '01:00']);
+			expect(all('.epochx-mobile-time').slice(0, 2).map((element) => element.textContent)).toEqual(['12am', '1am']);
 		});
 
 		it('uses the configured timezone and moves every minute', () => {
@@ -356,8 +518,30 @@ describe('NgxEpochxMobileDayCalendar', () => {
 			host.settings.set({ timezone: 'UTC', locale: 'en', timeslotLabelInterval: 5 });
 			await render();
 
-			expect(all('.epochx-mobile-time').slice(0, 2).map((element) => element.textContent)).toEqual(['00:00', '00:15']);
+			expect(all('.epochx-mobile-time').slice(0, 2).map((element) => element.textContent)).toEqual(['12:00am', '12:15am']);
 		});
+	});
+
+	it('follows the locale and the configured design', async () => {
+		host.settings.set({
+			timezone: 'UTC',
+			locale: 'sv',
+			timeslotLabelInterval: 30,
+			design: {
+				backgroundColor: 'black',
+				textColor: 'white',
+				gridColor: 'gray',
+				businessHourColor: 'blue',
+				iconColor: 'orange',
+			},
+		});
+		await render([booking('a', '13:00', '14:00')]);
+		const { style } = one('ngx-epochx-mobile-day-calendar');
+
+		expect(all('.epochx-mobile-time')[1].textContent).toBe('00:30');
+		expect(card('a').getAttribute('aria-label')).toBe('Booking a, 13:00–14:00');
+		expect(style.getPropertyValue('--epochx-background')).toBe('black');
+		expect(style.getPropertyValue('--epochx-text')).toBe('white');
 	});
 
 	it('stops observing when destroyed', async () => {

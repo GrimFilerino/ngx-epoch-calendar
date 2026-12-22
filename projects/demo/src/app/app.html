@@ -1,7 +1,32 @@
-<ngx-epochx-date-header class="w-full block" [(date)]="date"></ngx-epochx-date-header>
-<br>
+<header class="toolbar">
+	<div class="group">
+		<button type="button" aria-label="Previous day" (click)="moveDate(-1)">&lsaquo;</button>
+		<strong>{{ dateLabel() }}</strong>
+		<button type="button" aria-label="Next day" (click)="moveDate(1)">&rsaquo;</button>
+	</div>
+	<div class="group" role="group" aria-label="View">
+		<button type="button" [attr.aria-pressed]="view() === 'desktop'" (click)="view.set('desktop')">Desktop</button>
+		<button type="button" [attr.aria-pressed]="view() === 'mobile'" (click)="view.set('mobile')">Mobile</button>
+	</div>
+	<output class="status">{{ events().length }} bookings{{ lastClicked() ? ' · ' + lastClicked() : '' }}</output>
+</header>
 
-
-<div class="container overflow-auto h-96">
-	<ngx-epochx-day-calendar #calendar [calendarSettings]="myCalendarSettings" [date]="date()" [resources]="resources()" [resourceGroups]="resourceGroups()" [events]="events()"></ngx-epochx-day-calendar>
-</div>
+<main class="calendar">
+	@if (view() === 'mobile') {
+		<ngx-epochx-mobile-day-calendar
+			[calendarSettings]="settings"
+			[date]="date()"
+			[resources]="resources()"
+			[events]="events()"
+			(eventClicked)="eventClicked($event)"
+		/>
+	} @else {
+		<ngx-epochx-day-calendar
+			[calendarSettings]="settings"
+			[date]="date()"
+			[resources]="resources()"
+			[events]="events()"
+			(eventClicked)="eventClicked($event)"
+		/>
+	}
+</main>

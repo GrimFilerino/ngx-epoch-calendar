@@ -28,7 +28,7 @@ const NOW = new Date('2026-03-10T10:15:00Z');
 })
 class Host {
 	readonly date = signal(NOW);
-	readonly settings = signal<CalendarSettings>(Object.freeze({ timezone: 'UTC', locale: 'en' }));
+	readonly settings = signal<CalendarSettings>(Object.freeze({ timezone: 'UTC', locale: 'sv' }));
 	readonly resources = signal<CalendarResource[]>([{ id: 'a', title: 'Lane A' }, { id: 'b', title: 'Lane B' }]);
 	readonly groups = signal<{ id: string; title: string; expanded?: boolean }[]>([]);
 	readonly events = signal<CalendarEvent[]>([]);
@@ -54,6 +54,8 @@ describe('NgxEpochxDayCalendar', () => {
 	let fixture: ComponentFixture<Host>;
 	let host: Host;
 	let disconnect: ReturnType<typeof vi.fn>;
+	let clientWidth: number;
+	let resize: () => void;
 
 	const all = (selector: string): HTMLElement[] =>
 		Array.from((fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>(selector));
@@ -81,15 +83,19 @@ describe('NgxEpochxDayCalendar', () => {
 			toFake: ['Date', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'],
 		});
 		disconnect = vi.fn();
+		clientWidth = VIEWPORT.width;
 		vi.stubGlobal(
 			'ResizeObserver',
 			class {
+				constructor(callback: () => void) {
+					resize = callback;
+				}
 				observe = vi.fn();
 				unobserve = vi.fn();
 				disconnect = disconnect;
 			},
 		);
-		vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(VIEWPORT.width);
+		vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => clientWidth);
 		vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(VIEWPORT.height);
 
 		TestBed.configureTestingModule({ providers: [provideZonelessChangeDetection()] });
@@ -199,7 +205,7 @@ describe('NgxEpochxDayCalendar', () => {
 		);
 		fixture.detectChanges();
 
-		expect(all('.epochx-row')).toHaveLength(21);
+		expect(all('.epochx-row')).toHaveLength(19);
 		expect(all('.epochx-event').length).toBeGreaterThan(0);
 		expect(all('.epochx-event').length).toBeLessThan(600);
 
@@ -208,7 +214,7 @@ describe('NgxEpochxDayCalendar', () => {
 		expect(cardIds()).toContain('2000');
 		expect(cardIds()).not.toContain('0');
 		expect(cardIds()).not.toContain('2039');
-		expect(all('.epochx-row')).toHaveLength(30);
+		expect(all('.epochx-row')).toHaveLength(26);
 	});
 
 	it('leaves the DOM alone while scrolling within a row and a time chunk', async () => {
@@ -224,6 +230,155 @@ describe('NgxEpochxDayCalendar', () => {
 		observer.disconnect();
 
 		expect(mutated).not.toHaveBeenCalled();
+	});
+
+	it('only renders the lanes of a tall row that are near the viewport', async () => {
+		host.events.set(Array.from({ length: 400 }, (_, index) => createEvent(String(index), '10:00', '11:00')));
+		fixture.detectChanges();
+		expect(all('.epochx-event').length).toBeLessThan(40);
+		expect(cardIds()).toContain('0');
+
+		await scrollTo({ top: 48 * 200 });
+
+		expect(all('.epochx-event').length).toBeLessThan(50);
+		expect(cardIds()).toEqual(expect.arrayContaining(['200', '211']));
+		expect(cardIds()).not.toContain('0');
+	});
+
+	it('renders in the animation frame of the scroll', () => {
+		host.events.set(Array.from({ length: 400 }, (_, index) => createEvent(String(index), '10:00', '11:00')));
+		fixture.detectChanges();
+		const scroller = one('.epochx-timeline');
+
+		scroller.scrollTop = 48 * 200;
+		scroller.dispatchEvent(new Event('scroll'));
+		requestAnimationFrame(() => expect(cardIds()).toContain('200'));
+		vi.advanceTimersToNextFrame();
+
+		expect(cardIds()).toContain('200');
+		expect.assertions(2);
+	});
+
+	describe('focus', () => {
+		beforeEach(() => {
+			document.body.append(fixture.nativeElement);
+			host.events.set(Array.from({ length: 400 }, (_, index) => createEvent(String(index), '10:00', '11:00')));
+			fixture.detectChanges();
+		});
+
+		it('moves to the scroller when the focused card is scrolled out', async () => {
+			card('0').focus();
+			await scrollTo({ top: 48 * 200 });
+
+			expect(document.activeElement).toBe(one('.epochx-timeline'));
+		});
+
+		it('moves to the scroller when the focused event is removed', () => {
+			card('0').focus();
+			host.events.set([createEvent('1', '10:00', '11:00')]);
+			fixture.detectChanges();
+
+			expect(document.activeElement).toBe(one('.epochx-timeline'));
+		});
+
+		it('stays on a card that is reordered', () => {
+			host.events.set([
+				createEvent('a', '10:00', '11:00'),
+				createEvent('b', '10:30', '11:30'),
+				createEvent('c', '10:40', '11:40'),
+			]);
+			fixture.detectChanges();
+			card('b').focus();
+
+			host.events.set([
+				createEvent('a', '10:00', '11:00'),
+				createEvent('b', '09:50', '11:30'),
+				createEvent('c', '10:40', '11:40'),
+			]);
+			fixture.detectChanges();
+
+			expect(cardIds()).toEqual(['b', 'a', 'c']);
+			expect(document.activeElement).toBe(card('b'));
+		});
+
+		it('is not taken from elsewhere', async () => {
+			const outside = document.createElement('input');
+			document.body.append(outside);
+			card('0').focus();
+			outside.focus();
+
+			await scrollTo({ top: 48 * 200 });
+			expect(document.activeElement).toBe(outside);
+
+			outside.blur();
+			await scrollTo({ top: 0 });
+			expect(document.activeElement).toBe(document.body);
+			outside.remove();
+		});
+	});
+
+	it('applies a scroll requested while hidden once it has a size', () => {
+		clientWidth = 0;
+		resize();
+		fixture.detectChanges();
+		const before = one('.epochx-timeline').scrollLeft;
+
+		host.calendar().scrollToTime('12:00');
+		fixture.detectChanges();
+		expect(one('.epochx-timeline').scrollLeft).toBe(before);
+
+		clientWidth = VIEWPORT.width;
+		resize();
+		fixture.detectChanges();
+		expect(one('.epochx-timeline').scrollLeft).toBe(1920);
+	});
+
+	it.each([-30, 0, Number.NaN, Number.POSITIVE_INFINITY])('falls back to 30 minutes for the interval %s', (interval) => {
+		host.settings.set({
+			timezone: 'UTC',
+			locale: 'sv',
+			timeslotInterval: interval,
+			timeslotLabelInterval: interval,
+		});
+		fixture.detectChanges();
+
+		expect(one('.epochx-content').style.width).toBe('4040px');
+	});
+
+	it('refreshes everything derived from settings, date and groups changed in place', () => {
+		const settings: CalendarSettings = { timezone: 'UTC', locale: 'sv' };
+		const date = new Date(NOW);
+		const group = { id: 'g', title: 'Group', expanded: true };
+		host.settings.set(settings);
+		host.date.set(date);
+		host.groups.set([group]);
+		host.resources.set([{ id: 'a', title: 'A', groupId: 'g' }]);
+		fixture.detectChanges();
+
+		settings.businessHours = { wed: { startTime: '08:00', endTime: '18:00' } };
+		settings.resourceLabelText = 'Lanes';
+		settings.timeslotLabelInterval = 60;
+		date.setUTCDate(11);
+		group.expanded = false;
+		host.calendar().refreshCalendar();
+		fixture.detectChanges();
+
+		expect(all('.epochx-off-hours')).toHaveLength(2);
+		expect(all('.epochx-now')).toHaveLength(0);
+		expect(all('.epochx-row')).toHaveLength(0);
+		expect(one('.epochx-corner').textContent?.trim()).toBe('Lanes');
+		expect(all('.epochx-time-label')[0].textContent).toMatch(/^\d{2}$/);
+	});
+
+	it('labels the timeline in the configured locale', () => {
+		const labels = () => all('.epochx-time-label').map((label) => label.textContent);
+		host.settings.set({ timezone: 'UTC', locale: 'en-US' });
+		fixture.detectChanges();
+		expect(labels()).toContain('10:30am');
+
+		host.settings.set({ timezone: 'UTC', locale: 'en-US', timeslotLabelInterval: 60 });
+		fixture.detectChanges();
+		expect(labels()).toContain('10am');
 	});
 
 	it('updates cards in place when the events change', () => {
@@ -324,7 +479,7 @@ describe('NgxEpochxDayCalendar', () => {
 	});
 
 	it('uses the configured timezone for the now line', () => {
-		host.settings.set({ timezone: 'Europe/Stockholm', locale: 'en' });
+		host.settings.set({ timezone: 'Europe/Stockholm', locale: 'sv' });
 		fixture.detectChanges();
 
 		expect(parseFloat(one('.epochx-now').style.left)).toBeCloseTo((675 * 3840) / 1440);
@@ -343,7 +498,7 @@ describe('NgxEpochxDayCalendar', () => {
 	it('stretches to the container and shades the time outside business hours', () => {
 		host.settings.set({
 			timezone: 'UTC',
-			locale: 'en',
+			locale: 'sv',
 			timeslotLabelInterval: 240,
 			businessHours: { tue: { startTime: '08:00', endTime: '18:00' } },
 		});
@@ -352,7 +507,7 @@ describe('NgxEpochxDayCalendar', () => {
 		expect(one('.epochx-content').style.width).toBe('1000px');
 		expect(all('.epochx-off-hours').map((area) => parseFloat(area.style.left))).toEqual([0, 600]);
 		expect(all('.epochx-time-label').map((label) => label.textContent)).toEqual([
-			'00:00', '04:00', '08:00', '12:00', '16:00', '20:00',
+			'00', '04', '08', '12', '16', '20',
 		]);
 	});
 

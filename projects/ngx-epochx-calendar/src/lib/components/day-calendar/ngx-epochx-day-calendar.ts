@@ -8,9 +8,11 @@ import {
 	afterNextRender,
 	afterRenderEffect,
 	ChangeDetectionStrategy,
+	ChangeDetectorRef,
 	Component,
 	computed,
 	DestroyRef,
+	effect,
 	ElementRef,
 	inject,
 	input,
@@ -33,14 +35,14 @@ import {
 import {
 	AvailabilitySegment,
 	GroupRow,
+	LayoutRow,
 	MinuteWindow,
 	MINUTES_IN_A_DAY,
 	PlacedEvent,
 	ResourceRow,
-	RowWindow,
 } from '../../layout/contract';
 import { buildDayLayout, eventsInWindow, minuteOfDay, rowsInWindow } from '../../layout/day-layout';
-import { FormatTimeSlotPipe } from '../../pipes/format';
+import { createTimeFormatter } from '../../pipes/format';
 import { TimeSlot } from '../../types';
 
 const DEFAULT_INTERVAL = 30;
@@ -48,9 +50,10 @@ const COLLAPSED_LANE_HEIGHT = 28;
 const HEADER_HEIGHT = 30;
 const MILLISECONDS_IN_A_MINUTE = 60_000;
 
-const OVERSCAN_HEIGHT = 400;
-const OVERSCAN_WIDTH = 600;
+const OVERSCAN_HEIGHT = 300;
+const OVERSCAN_WIDTH = 240;
 const MINIMUM_CHUNK_WIDTH = 240;
+const LANE_CHUNK_HEIGHT = 96;
 const CHUNK_MINUTES = 60;
 
 export interface DayCalendarEventContext {
@@ -87,6 +90,20 @@ export type LaneHeight = number | ((resource: CalendarResource) => number);
 interface TimelineGeometry {
 	width: number;
 	pixelsPerMinute: number;
+}
+
+/** Rows [firstRow, endRow). The lane bounds cut the first and last of them, which can be very tall. */
+interface VerticalWindow {
+	firstRow: number;
+	endRow: number;
+	firstLane: number;
+	endLane: number;
+}
+
+interface ScrollTarget {
+	/** Read when it is applied, which can be long after the request. */
+	minute: () => number;
+	offset: number;
 }
 
 interface VisibleCard {
@@ -128,16 +145,17 @@ type VisibleRow = VisibleGroupRow | VisibleResourceRow;
 	styleUrl: './ngx-epochx-day-calendar.css',
 	changeDetection: ChangeDetectionStrategy.OnPush,
 	host: {
-		'[style.--epochx-background]': 'calendarSettings().design?.backgroundColor',
-		'[style.--epochx-text]': 'calendarSettings().design?.textColor',
-		'[style.--epochx-grid]': 'calendarSettings().design?.gridColor',
-		'[style.--epochx-off-hours]': 'calendarSettings().design?.businessHourColor',
-		'[style.--epochx-icon]': 'calendarSettings().design?.iconColor',
+		'[style.--epochx-background]': 'settings().design?.backgroundColor',
+		'[style.--epochx-text]': 'settings().design?.textColor',
+		'[style.--epochx-grid]': 'settings().design?.gridColor',
+		'[style.--epochx-off-hours]': 'settings().design?.businessHourColor',
+		'[style.--epochx-icon]': 'settings().design?.iconColor',
 	},
 })
 export class NgxEpochxDayCalendar {
 	private readonly zone = inject(NgZone);
 	private readonly destroyRef = inject(DestroyRef);
+	private readonly changeDetector = inject(ChangeDetectorRef);
 
 	readonly date = input.required<Date>();
 	readonly calendarSettings = input.required<CalendarSettings>();
@@ -167,25 +185,34 @@ export class NgxEpochxDayCalendar {
 
 	private readonly scroller = viewChild.required<ElementRef<HTMLElement>>('scroller');
 
-	/** Keeps what the user toggled when the host passes a new array with unchanged `expanded` flags. */
-	private readonly collapsedGroups = linkedSignal<readonly CalendarResourceGroup[], ReadonlySet<string>>({
-		source: this.resourceGroups,
-		computation: (groups, previous) => {
-			const previousFlags = new Map(previous?.source.map((group) => [group.id, group.expanded]));
+	private readonly refreshCount = signal(0);
 
-			return new Set(
-				groups
-					.filter((group) =>
-						previous && previousFlags.has(group.id) && previousFlags.get(group.id) === group.expanded
-							? previous.value.has(group.id)
-							: group.expanded === false,
-					)
-					.map((group) => group.id),
-			);
+	/** Copies, so that changes made in place reach everything derived from them after a refresh. */
+	protected readonly settings = computed<CalendarSettings>(() => {
+		this.refreshCount();
+		return { ...this.calendarSettings() };
+	});
+	private readonly day = computed(() => {
+		this.refreshCount();
+		return new Date(this.date());
+	});
+
+	/** Keeps what the user toggled as long as a group's `expanded` flag stays the same. */
+	private readonly collapsedGroups = linkedSignal<ReadonlyMap<string, boolean | undefined>, ReadonlySet<string>>({
+		source: () => {
+			this.refreshCount();
+			return new Map(this.resourceGroups().map((group) => [group.id, group.expanded]));
+		},
+		computation: (expandedById, previous) => {
+			const isCollapsed = ([id, expanded]: [string, boolean | undefined]): boolean =>
+				previous?.source.has(id) && previous.source.get(id) === expanded
+					? previous.value.has(id)
+					: expanded === false;
+
+			return new Set([...expandedById].filter(isCollapsed).map(([id]) => id));
 		},
 	});
 
-	private readonly refreshCount = signal(0);
 	private readonly now = signal(new Date());
 	private readonly viewport = signal(
 		{ width: 0, height: 0 },
@@ -195,10 +222,14 @@ export class NgxEpochxDayCalendar {
 	/** Scroll offsets as of the last change of the visible window, not the live ones. */
 	private readonly windowTop = signal(0);
 	private readonly windowLeft = signal(0);
-	private hasScrolledInitially = false;
+	/** Waits for the first moment the calendar has a size, starting with the jump to the current time. */
+	private pendingScroll: ScrollTarget | null = { minute: () => this.currentMinute(), offset: 0 };
 
-	private readonly timeslotInterval = computed(() => this.calendarSettings().timeslotInterval || DEFAULT_INTERVAL);
-	private readonly labelInterval = computed(() => this.calendarSettings().timeslotLabelInterval || DEFAULT_INTERVAL);
+	private focusRoot: Document | ShadowRoot | null = null;
+	private focusBeforeRender: HTMLElement | null = null;
+
+	private readonly timeslotInterval = computed(() => validInterval(this.settings().timeslotInterval));
+	private readonly labelInterval = computed(() => validInterval(this.settings().timeslotLabelInterval));
 
 	private readonly layout = computed(() => {
 		this.refreshCount();
@@ -209,8 +240,8 @@ export class NgxEpochxDayCalendar {
 			events: this.events(),
 			resources: this.resources(),
 			groups: this.resourceGroups(),
-			date: this.date(),
-			timezone: this.calendarSettings().timezone,
+			date: this.day(),
+			timezone: this.settings().timezone,
 			laneHeight: (resource) => {
 				if (collapsed.has(resource.id)) {
 					return COLLAPSED_LANE_HEIGHT;
@@ -251,16 +282,19 @@ export class NgxEpochxDayCalendar {
 		return { width, pixelsPerMinute: width / MINUTES_IN_A_DAY };
 	});
 
-	private readonly rowWindow = computed(() => this.rowWindowAt(this.windowTop()), { equal: isSameRowWindow });
+	private readonly verticalWindow = computed(() => this.verticalWindowAt(this.windowTop()), {
+		equal: isSameVerticalWindow,
+	});
 	private readonly minuteWindow = computed(() => this.minuteWindowAt(this.windowLeft()), {
 		equal: isSameMinuteWindow,
 	});
 
-	private readonly formatMinute = computed(() => createMinuteFormatter(this.calendarSettings().locale ?? 'en'));
+	private readonly formatTime = computed(() => createTimeFormatter(this.settings().locale));
+	private readonly formatLabel = computed(() => createTimeFormatter(this.settings().locale, this.labelInterval()));
 
 	protected readonly headerHeight = HEADER_HEIGHT;
-	protected readonly resourceLabelText = computed(() => this.calendarSettings().resourceLabelText ?? 'Resources');
-	protected readonly canCollapse = computed(() => this.calendarSettings().enableResourceCollapse !== false);
+	protected readonly resourceLabelText = computed(() => this.settings().resourceLabelText ?? 'Resources');
+	protected readonly canCollapse = computed(() => this.settings().enableResourceCollapse !== false);
 	protected readonly timelineWidth = computed(() => this.geometry().width);
 	protected readonly totalHeight = computed(() => this.layout().totalHeight);
 	protected readonly slotWidth = computed(() => this.timeslotInterval() * this.geometry().pixelsPerMinute);
@@ -270,7 +304,7 @@ export class NgxEpochxDayCalendar {
 		const { startMinute, endMinute } = this.minuteWindow();
 		const { pixelsPerMinute } = this.geometry();
 		const interval = this.labelInterval();
-		const format = this.formatMinute();
+		const format = this.formatLabel();
 		const labels: { minute: number; text: string; left: number }[] = [];
 
 		for (let minute = Math.floor(startMinute / interval) * interval; minute < endMinute; minute += interval) {
@@ -283,24 +317,24 @@ export class NgxEpochxDayCalendar {
 	protected readonly offHours = computed(() => {
 		const { pixelsPerMinute } = this.geometry();
 
-		return findOffHours(this.calendarSettings(), this.date()).map(({ startMinute, endMinute }) => ({
+		return findOffHours(this.settings(), this.day()).map(({ startMinute, endMinute }) => ({
 			left: startMinute * pixelsPerMinute,
 			width: (endMinute - startMinute) * pixelsPerMinute,
 		}));
 	});
 
 	protected readonly nowOffset = computed(() => {
-		const minute = minuteOfDay(this.now(), this.date(), this.calendarSettings().timezone);
+		const minute = minuteOfDay(this.now(), this.day(), this.settings().timezone);
 		return minute === null ? null : minute * this.geometry().pixelsPerMinute;
 	});
 
 	protected readonly visibleRows = computed<VisibleRow[]>(() => {
-		const { first, last } = this.rowWindow();
+		const { firstRow, endRow, firstLane, endLane } = this.verticalWindow();
 		const collapsed = this.collapsedResources();
 
 		return this.layout()
-			.rows.slice(first, last)
-			.map((row): VisibleRow => {
+			.rows.slice(firstRow, endRow)
+			.map((row, index, rows): VisibleRow => {
 				if (row.kind === 'group') {
 					return { kind: 'group', key: `group:${row.group.id}`, row };
 				}
@@ -310,7 +344,11 @@ export class NgxEpochxDayCalendar {
 					key: `resource:${row.resource.id}`,
 					row,
 					collapsed: collapsed.has(row.resource.id),
-					cards: this.visibleCards(row),
+					cards: this.visibleCards(
+						row,
+						index === 0 ? firstLane : 0,
+						index === rows.length - 1 ? endLane : row.laneCount,
+					),
 					segments: this.visibleSegments(row),
 				};
 			});
@@ -318,6 +356,9 @@ export class NgxEpochxDayCalendar {
 
 	constructor() {
 		afterNextRender(() => {
+			const root = this.scroller().nativeElement.getRootNode();
+			this.focusRoot = root instanceof ShadowRoot ? root : document;
+
 			this.zone.runOutsideAngular(() => {
 				this.watchViewport();
 				this.watchScroll();
@@ -332,12 +373,21 @@ export class NgxEpochxDayCalendar {
 			const isMeasured = this.viewport().width > 0;
 
 			untracked(() => {
-				if (isMeasured && !this.hasScrolledInitially) {
-					this.jumpToCurrentTime();
-				} else {
-					this.syncWindow();
+				if (isMeasured && this.pendingScroll) {
+					this.scrollTo(this.pendingScroll);
 				}
+				this.syncWindow();
 			});
+		});
+
+		// Effects run before the template updates, so this still sees what is about to be removed or moved.
+		effect(() => {
+			this.visibleRows();
+			untracked(() => this.rememberFocus());
+		});
+		afterRenderEffect(() => {
+			this.visibleRows();
+			untracked(() => this.restoreFocus());
 		});
 	}
 
@@ -352,16 +402,17 @@ export class NgxEpochxDayCalendar {
 	/** Rebuilds the calendar after inputs were changed in place. New references update by themselves. */
 	refreshCalendar(): void {
 		this.refreshCount.update((count) => count + 1);
+		this.now.set(new Date());
 	}
 
 	/** @param offset px to add; negative values leave room to the left of the current time. */
 	jumpToCurrentTime(offset = 0): void {
-		const now = new Date();
-		this.scrollToMinute(minuteOfDay(now, now, this.calendarSettings().timezone) ?? 0, offset);
+		this.scrollTo({ minute: () => this.currentMinute(), offset });
 	}
 
 	scrollToTime(time: TimeSlot): void {
-		this.scrollToMinute(parseMinute(time));
+		const minute = parseMinute(time);
+		this.scrollTo({ minute: () => minute, offset: 0 });
 	}
 
 	protected toggleGroup(group: CalendarResourceGroup): void {
@@ -389,19 +440,21 @@ export class NgxEpochxDayCalendar {
 		}
 	}
 
-	private visibleCards(row: ResourceRow): VisibleCard[] {
+	private visibleCards(row: ResourceRow, firstLane: number, endLane: number): VisibleCard[] {
 		const { pixelsPerMinute } = this.geometry();
 		const keys = this.cardKeys();
-		const format = this.formatMinute();
+		const format = this.formatTime();
 
-		return eventsInWindow(row, this.minuteWindow()).map((placed) => ({
-			key: keys.get(placed) ?? placed.event.id,
-			event: placed.event,
-			label: `${placed.event.title}, ${format(placed.startMinute)}–${format(placed.endMinute)}`,
-			left: placed.startMinute * pixelsPerMinute,
-			top: row.availabilityHeight + placed.lane * row.laneHeight,
-			width: (placed.endMinute - placed.startMinute) * pixelsPerMinute,
-		}));
+		return eventsInWindow(row, this.minuteWindow())
+			.filter(({ lane }) => lane >= firstLane && lane < endLane)
+			.map((placed) => ({
+				key: keys.get(placed) ?? placed.event.id,
+				event: placed.event,
+				label: `${placed.event.title}, ${format(placed.startMinute)}–${format(placed.endMinute)}`,
+				left: placed.startMinute * pixelsPerMinute,
+				top: row.availabilityHeight + placed.lane * row.laneHeight,
+				width: (placed.endMinute - placed.startMinute) * pixelsPerMinute,
+			}));
 	}
 
 	private visibleSegments(row: ResourceRow): VisibleSegment[] {
@@ -417,9 +470,22 @@ export class NgxEpochxDayCalendar {
 			}));
 	}
 
-	private rowWindowAt(top: number): RowWindow {
-		const bottom = top + Math.max(0, this.viewport().height - HEADER_HEIGHT);
-		return rowsInWindow(this.layout().rows, top - OVERSCAN_HEIGHT, bottom + OVERSCAN_HEIGHT, 0);
+	private verticalWindowAt(scrollTop: number): VerticalWindow {
+		const { rows } = this.layout();
+		const top = scrollTop - OVERSCAN_HEIGHT;
+		const bottom = scrollTop + Math.max(0, this.viewport().height - HEADER_HEIGHT) + OVERSCAN_HEIGHT;
+		const { first, last } = rowsInWindow(rows, top, bottom, 0);
+
+		if (first === last) {
+			return { firstRow: first, endRow: last, firstLane: 0, endLane: 0 };
+		}
+
+		return {
+			firstRow: first,
+			endRow: last,
+			firstLane: lanesInWindow(rows[first], top, bottom).firstLane,
+			endLane: lanesInWindow(rows[last - 1], top, bottom).endLane,
+		};
 	}
 
 	/** Snapped to whole chunks, so scrolling within a chunk changes nothing. */
@@ -436,20 +502,67 @@ export class NgxEpochxDayCalendar {
 		return { startMinute: Math.max(0, start), endMinute: Math.min(MINUTES_IN_A_DAY, end) };
 	}
 
-	private syncWindow(): void {
+	/** @returns whether other rows, lanes or times have to be rendered. */
+	private syncWindow(): boolean {
 		const { scrollTop, scrollLeft } = this.scroller().nativeElement;
+		const isTopChanged = !isSameVerticalWindow(this.verticalWindowAt(scrollTop), this.verticalWindow());
+		const isLeftChanged = !isSameMinuteWindow(this.minuteWindowAt(scrollLeft), this.minuteWindow());
 
-		if (!isSameRowWindow(this.rowWindowAt(scrollTop), this.rowWindow())) {
+		if (isTopChanged) {
 			this.windowTop.set(scrollTop);
 		}
-		if (!isSameMinuteWindow(this.minuteWindowAt(scrollLeft), this.minuteWindow())) {
+		if (isLeftChanged) {
 			this.windowLeft.set(scrollLeft);
+		}
+
+		return isTopChanged || isLeftChanged;
+	}
+
+	/**
+	 * Angular's own render would come after this frame is painted, showing blank rows on fast scrolls.
+	 * Only this component is checked; ticking the application would check the host's views as well.
+	 */
+	private renderInThisFrame(): void {
+		this.rememberFocus();
+		this.changeDetector.detectChanges();
+		this.restoreFocus();
+	}
+
+	private rememberFocus(): void {
+		const scroller = this.scroller().nativeElement;
+		const active = this.focusRoot?.activeElement;
+
+		this.focusBeforeRender =
+			active instanceof HTMLElement && active !== scroller && scroller.contains(active) ? active : null;
+	}
+
+	/** Without focus inside the calendar the arrow keys would stop scrolling it. */
+	private restoreFocus(): void {
+		const element = this.focusBeforeRender;
+		const active = this.focusRoot?.activeElement;
+		this.focusBeforeRender = null;
+
+		if (element && (!active || active === document.body)) {
+			(element.isConnected ? element : this.scroller().nativeElement).focus({ preventScroll: true });
 		}
 	}
 
-	private scrollToMinute(minute: number, offset = 0): void {
-		this.hasScrolledInitially = true;
-		this.scroller().nativeElement.scrollLeft = Math.max(0, minute * this.geometry().pixelsPerMinute + offset);
+	private currentMinute(): number {
+		const now = new Date();
+		return minuteOfDay(now, now, this.settings().timezone) ?? 0;
+	}
+
+	private scrollTo(target: ScrollTarget): void {
+		const element = this.scroller().nativeElement;
+
+		// A hidden element cannot scroll, and before the first measurement the final width is unknown.
+		if (this.viewport().width === 0 || element.clientWidth === 0) {
+			this.pendingScroll = target;
+			return;
+		}
+
+		this.pendingScroll = null;
+		element.scrollLeft = Math.max(0, target.minute() * this.geometry().pixelsPerMinute + target.offset);
 		this.syncWindow();
 	}
 
@@ -470,7 +583,9 @@ export class NgxEpochxDayCalendar {
 		const onScroll = () => {
 			frame ??= requestAnimationFrame(() => {
 				frame = null;
-				this.syncWindow();
+				if (this.syncWindow()) {
+					this.renderInThisFrame();
+				}
 			});
 		};
 
@@ -501,8 +616,30 @@ export class NgxEpochxDayCalendar {
 	}
 }
 
-function isSameRowWindow(a: RowWindow, b: RowWindow): boolean {
-	return a.first === b.first && a.last === b.last;
+function validInterval(minutes: number | undefined): number {
+	return minutes !== undefined && Number.isFinite(minutes) && minutes >= 1 ? minutes : DEFAULT_INTERVAL;
+}
+
+/** Snapped to chunks of lanes, so scrolling inside a tall row does not render on every lane. */
+function lanesInWindow(row: LayoutRow, top: number, bottom: number): { firstLane: number; endLane: number } {
+	if (row.kind === 'group') {
+		return { firstLane: 0, endLane: 0 };
+	}
+
+	const lanesTop = row.top + row.availabilityHeight;
+	const chunk = Math.max(1, Math.floor(LANE_CHUNK_HEIGHT / row.laneHeight));
+	const chunkHeight = chunk * row.laneHeight;
+
+	return {
+		firstLane: Math.max(0, Math.floor((top - lanesTop) / chunkHeight) * chunk),
+		endLane: Math.min(row.laneCount, Math.ceil((bottom - lanesTop) / chunkHeight) * chunk),
+	};
+}
+
+function isSameVerticalWindow(a: VerticalWindow, b: VerticalWindow): boolean {
+	return (
+		a.firstRow === b.firstRow && a.endRow === b.endRow && a.firstLane === b.firstLane && a.endLane === b.endLane
+	);
 }
 
 function isSameMinuteWindow(a: MinuteWindow, b: MinuteWindow): boolean {
@@ -522,25 +659,6 @@ function toggled(ids: ReadonlySet<string>, id: string): ReadonlySet<string> {
 function parseMinute(time: string): number {
 	const [hour, minute] = time.split(':').map(Number);
 	return hour * 60 + minute;
-}
-
-/** Remembers its results: every visible card needs two of at most 1440 possible texts. */
-function createMinuteFormatter(locale: string): (minute: number) => string {
-	const pipe = new FormatTimeSlotPipe();
-	const texts = new Map<number, string>();
-
-	return (minute) => {
-		let text = texts.get(minute);
-
-		if (text === undefined) {
-			const hours = String(Math.floor(minute / 60) % 24).padStart(2, '0');
-			const minutes = String(Math.floor(minute % 60)).padStart(2, '0');
-			text = pipe.transform(`${hours}:${minutes}`, locale);
-			texts.set(minute, text);
-		}
-
-		return text;
-	};
 }
 
 /** Days without configured hours are not shaded. */
