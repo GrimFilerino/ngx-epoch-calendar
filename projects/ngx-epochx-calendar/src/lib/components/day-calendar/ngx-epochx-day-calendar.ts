@@ -3,602 +3,567 @@ MIT License
 Copyright (c) 2026 Grimfilerino 
 */
 
-import { Component, OnInit, TemplateRef, ElementRef, computed, signal, AfterViewInit, OnDestroy, effect, input, output, viewChild, viewChildren, inject, ChangeDetectorRef } from '@angular/core';
-import { CalendarEvent, CalendarEventClicked, CalendarResource, CalendarResourceGroup, CalendarSettings, CalendarDragEvent } from '../../interfaces/calendar';
-import { CommonModule } from '@angular/common';
+import { NgTemplateOutlet } from '@angular/common';
+import {
+	afterNextRender,
+	afterRenderEffect,
+	ChangeDetectionStrategy,
+	Component,
+	computed,
+	DestroyRef,
+	ElementRef,
+	inject,
+	input,
+	linkedSignal,
+	NgZone,
+	output,
+	signal,
+	TemplateRef,
+	untracked,
+	viewChild,
+} from '@angular/core';
+import { DateTime } from 'luxon';
+import {
+	CalendarEvent,
+	CalendarEventClicked,
+	CalendarResource,
+	CalendarResourceGroup,
+	CalendarSettings,
+} from '../../interfaces/calendar';
+import {
+	AvailabilitySegment,
+	GroupRow,
+	MinuteWindow,
+	MINUTES_IN_A_DAY,
+	PlacedEvent,
+	ResourceRow,
+	RowWindow,
+} from '../../layout/contract';
+import { buildDayLayout, eventsInWindow, minuteOfDay, rowsInWindow } from '../../layout/day-layout';
 import { FormatTimeSlotPipe } from '../../pipes/format';
 import { TimeSlot } from '../../types';
-import { addDurationToTimeslot, convertTimeSlotToDate } from '../../utils';
-import { DateTime } from 'luxon';
 
-export const MINUTES_IN_A_DAY = 1440;
+const DEFAULT_INTERVAL = 30;
+const COLLAPSED_LANE_HEIGHT = 28;
+const HEADER_HEIGHT = 30;
+const MILLISECONDS_IN_A_MINUTE = 60_000;
 
-interface ExtendedCalendarEvent extends CalendarEvent {
-	lane: number,
-	style: {},
+const OVERSCAN_HEIGHT = 400;
+const OVERSCAN_WIDTH = 600;
+const MINIMUM_CHUNK_WIDTH = 240;
+const CHUNK_MINUTES = 60;
+
+export interface DayCalendarEventContext {
+	$implicit: CalendarEvent;
+	title: string;
+	subTitle: string | undefined;
+	class: string | undefined;
+	color: string | undefined;
+	metadata: CalendarEvent['metadata'];
+	resourceId: string;
+	collapsed: boolean;
 }
+
+export interface DayCalendarResourceContext {
+	$implicit: CalendarResource;
+	id: string;
+	title: string;
+	metadata: CalendarResource['metadata'];
+	collapsed: boolean;
+}
+
+export interface DayCalendarAvailabilityContext {
+	$implicit: AvailabilitySegment;
+	resource: CalendarResource;
+}
+
+export interface DayCalendarResourceHeaderContext {
+	/** The configured `resourceLabelText`. */
+	$implicit: string;
+}
+
+export type LaneHeight = number | ((resource: CalendarResource) => number);
+
+interface TimelineGeometry {
+	width: number;
+	pixelsPerMinute: number;
+}
+
+interface VisibleCard {
+	key: string;
+	event: CalendarEvent;
+	label: string;
+	left: number;
+	top: number;
+	width: number;
+}
+
+interface VisibleSegment {
+	segment: AvailabilitySegment;
+	left: number;
+	width: number;
+}
+
+interface VisibleGroupRow {
+	kind: 'group';
+	key: string;
+	row: GroupRow;
+}
+
+interface VisibleResourceRow {
+	kind: 'resource';
+	key: string;
+	row: ResourceRow;
+	collapsed: boolean;
+	cards: VisibleCard[];
+	segments: VisibleSegment[];
+}
+
+type VisibleRow = VisibleGroupRow | VisibleResourceRow;
 
 @Component({
 	selector: 'ngx-epochx-day-calendar',
-	imports: [CommonModule, FormatTimeSlotPipe],
-	standalone: true,
+	imports: [NgTemplateOutlet],
 	templateUrl: './ngx-epochx-day-calendar.html',
-	styleUrls: ['./ngx-epochx-day-calendar.css']
+	styleUrl: './ngx-epochx-day-calendar.css',
+	changeDetection: ChangeDetectionStrategy.OnPush,
+	host: {
+		'[style.--epochx-background]': 'calendarSettings().design?.backgroundColor',
+		'[style.--epochx-text]': 'calendarSettings().design?.textColor',
+		'[style.--epochx-grid]': 'calendarSettings().design?.gridColor',
+		'[style.--epochx-off-hours]': 'calendarSettings().design?.businessHourColor',
+		'[style.--epochx-icon]': 'calendarSettings().design?.iconColor',
+	},
 })
-export class NgxEpochxDayCalendar implements OnInit, AfterViewInit, OnDestroy {
-	// === Injects === //
-	private cdr = inject(ChangeDetectorRef);
+export class NgxEpochxDayCalendar {
+	private readonly zone = inject(NgZone);
+	private readonly destroyRef = inject(DestroyRef);
 
-	// === Observers === //
-	private resizeObserver!: ResizeObserver;
+	readonly date = input.required<Date>();
+	readonly calendarSettings = input.required<CalendarSettings>();
+	readonly resources = input.required<CalendarResource[]>();
+	readonly events = input<CalendarEvent[]>([]);
+	readonly resourceGroups = input<CalendarResourceGroup[]>([]);
 
-	// === Private signals === //
-	private _timeLineHeight = computed(() => this._timeslotsHeight() - this._resourceLabelHeight());
-	private _timeLineOffset = signal(0);
-	private _timeslotsHeight = signal(0);
-	private _timeslotAmount = signal(0);
+	/** Height in px of one lane. Collapsed resources always use a compact lane. */
+	readonly laneHeight = input<LaneHeight>(48);
+	readonly availabilityHeight = input(18);
+	readonly groupHeight = input(30);
+	readonly resourceColumnWidth = input(200);
+	/** Minimum px width of one label interval. The timeline stretches when the container is wider. */
+	readonly slotLabelWidth = input(80);
+	/** When false the cards are plain wrappers: not focusable, and `eventClicked` never emits. */
+	readonly eventInteractive = input(true);
 
-	private _resourceLabelHeight = signal(0);
-	private _resourceElementHeight = signal(0);
-	private _resourceAmount = signal(0);
-	private _resourceLabelText = signal("");
+	readonly eventTemplate = input<TemplateRef<DayCalendarEventContext> | null>(null);
+	readonly resourceTemplate = input<TemplateRef<DayCalendarResourceContext> | null>(null);
+	readonly availabilityTemplate = input<TemplateRef<DayCalendarAvailabilityContext> | null>(null);
+	readonly resourceHeaderTemplate = input<TemplateRef<DayCalendarResourceHeaderContext> | null>(null);
 
-	private eventsAtCurrentDate = signal<ExtendedCalendarEvent[]>([]);
+	readonly resourceGroupToggled = output<Record<string, boolean>>();
+	readonly eventClicked = output<CalendarEventClicked>();
 
-	private _times = signal<TimeSlot[]>([]);
+	readonly collapsedResources = signal<ReadonlySet<string>>(new Set());
 
-	private _hasRendered = signal(false);
+	private readonly scroller = viewChild.required<ElementRef<HTMLElement>>('scroller');
 
-	private _resourceListAboveTimeline = signal(false);
+	/** Keeps what the user toggled when the host passes a new array with unchanged `expanded` flags. */
+	private readonly collapsedGroups = linkedSignal<readonly CalendarResourceGroup[], ReadonlySet<string>>({
+		source: this.resourceGroups,
+		computation: (groups, previous) => {
+			const previousFlags = new Map(previous?.source.map((group) => [group.id, group.expanded]));
 
-	private _hasBusinessHoursToday = signal(false);
+			return new Set(
+				groups
+					.filter((group) =>
+						previous && previousFlags.has(group.id) && previousFlags.get(group.id) === group.expanded
+							? previous.value.has(group.id)
+							: group.expanded === false,
+					)
+					.map((group) => group.id),
+			);
+		},
+	});
 
-	// === Public signals === //
-	public readonly timeLineHeight = this._timeLineHeight;
-	public readonly timeLineOffset = this._timeLineOffset.asReadonly();
-	public readonly times = this._times.asReadonly();
+	private readonly refreshCount = signal(0);
+	private readonly now = signal(new Date());
+	private readonly viewport = signal(
+		{ width: 0, height: 0 },
+		{ equal: (a, b) => a.width === b.width && a.height === b.height },
+	);
 
-	public readonly hasBusinessHoursToday = this._hasBusinessHoursToday.asReadonly();
+	/** Scroll offsets as of the last change of the visible window, not the live ones. */
+	private readonly windowTop = signal(0);
+	private readonly windowLeft = signal(0);
+	private hasScrolledInitially = false;
 
-	public readonly resourceElementHeight = this._resourceElementHeight.asReadonly();
-	public readonly resourceLabelHeight = this._resourceLabelHeight.asReadonly();
-	public readonly resourceLabelText = this._resourceLabelText.asReadonly();
+	private readonly timeslotInterval = computed(() => this.calendarSettings().timeslotInterval || DEFAULT_INTERVAL);
+	private readonly labelInterval = computed(() => this.calendarSettings().timeslotLabelInterval || DEFAULT_INTERVAL);
 
-	public readonly resourceListAboveTimeline = this._resourceListAboveTimeline.asReadonly();
+	private readonly layout = computed(() => {
+		this.refreshCount();
+		const collapsed = this.collapsedResources();
+		const laneHeight = this.laneHeight();
 
-	public collapsedResources = signal<Set<string>>(new Set());
-
-	// === Inputs === //
-	date = input.required<Date>();
-	calendarSettings = input.required<CalendarSettings>();
-	resources = input.required<CalendarResource[]>();
-
-	events = input<CalendarEvent[]>([]);
-	resourceGroups = input<CalendarResourceGroup[]>([]);
-
-
-	// === Templates === //
-	eventTemplate = input<TemplateRef<any> | null>(null);
-	resourceTemplate = input<TemplateRef<any> | null>(null);
-
-
-	// === Outputs === //
-	resourceGroupToggled = output<Record<string, boolean>>();
-	eventClicked = output<CalendarEventClicked>();
-	eventDragged = output<CalendarDragEvent>();
-
-
-	// === View Childs === //
-	timeslots = viewChild.required<ElementRef<HTMLDivElement>>('timeslots');
-	timeline = viewChild.required<ElementRef<HTMLDivElement>>('timeline');
-	resourceTitle = viewChild.required<ElementRef<HTMLDivElement>>('resourceTitle');
-	calendarInner = viewChild.required<ElementRef<HTMLDivElement>>('calendarInner');
-	resourceList = viewChild.required<ElementRef<HTMLDivElement>>('resourceList');
-
-	eventsUngrouped = viewChildren<ElementRef<HTMLDivElement>>('eventUngrouped');
-	eventsGrouped = viewChildren<ElementRef<HTMLDivElement>>('eventGrouped');
-
-	// === Private varibles ===//
-	todaysBusinessHours: { [time: string]: boolean } = {};
-
-	constructor() {
-		effect(() => {
-			const date = this.date();
-			const events = this.events();
-			const rendered = this._hasRendered();
-
-			if (date && events && rendered) {
-				this.eventsAtCurrentDate.set(events.filter(
-					(event: CalendarEvent) => {
-						return DateTime.fromJSDate(event.startDate).hasSame(DateTime.fromJSDate(date), "day")
-							|| DateTime.fromJSDate(event.endDate).hasSame(DateTime.fromJSDate(date), "day");
-					})
-					.map((event) => Object.assign({}, event, { lane: 0 }, { style: this.getEventStyle(event) })));
-				this.calculateBusinessHours();
-			}
-		});
-	}
-
-	// === Angular Render Cycle === //
-
-	ngOnInit(): void {
-		if (this.calendarSettings()) {
-			if (!this.calendarSettings().timeslotInterval) {
-				this.calendarSettings().timeslotInterval = 30;
-			}
-
-			if (!this.calendarSettings().timeslotLabelInterval) {
-				this.calendarSettings().timeslotLabelInterval = 30;
-			}
-
-			this._resourceLabelText.set(this.calendarSettings()?.resourceLabelText ?? "Resources");
-			this._resourceAmount.set(this.resourceGroups().length);
-
-			for (let group of this.resourceGroups()) {
-				if (group.expanded == undefined) {
-					group.expanded = true;
+		return buildDayLayout({
+			events: this.events(),
+			resources: this.resources(),
+			groups: this.resourceGroups(),
+			date: this.date(),
+			timezone: this.calendarSettings().timezone,
+			laneHeight: (resource) => {
+				if (collapsed.has(resource.id)) {
+					return COLLAPSED_LANE_HEIGHT;
 				}
-			}
-
-			this.generateTimeslots();
-		}
-	}
-
-	ngAfterViewInit(): void {
-		this._hasRendered.set(true);
-		this._timeslotsHeight.set(this.timeslots().nativeElement.clientHeight);
-		this._resourceLabelHeight.set(this.resourceTitle().nativeElement.clientHeight);
-
-		this.resizeObserver = new ResizeObserver((entries: ResizeObserverEntry[]) => {
-			for (let entry of entries) {
-				if (entry.target.isSameNode(this.resourceTitle().nativeElement)) {
-					this._resourceLabelHeight.set(this.resourceTitle().nativeElement.clientHeight);
-				}
-
-				if (entry.target.isSameNode(this.timeslots().nativeElement)) {
-					this._timeslotsHeight.set(this.timeslots().nativeElement.clientHeight);
-					this._timeLineOffset.set(this.currentTimeInPixels);
-					this.jumpToCurrentTime();
-				}
-
-				if (entry.target.isSameNode(this.calendarInner().nativeElement)) {
-					this._resourceLabelHeight.set(this.resourceTitle().nativeElement.clientHeight);
-					this._timeslotsHeight.set(this.timeslots().nativeElement.clientHeight);
-					this._timeLineOffset.set(this.currentTimeInPixels);
-				}
-			}
-
+				return typeof laneHeight === 'function' ? laneHeight(resource) : laneHeight;
+			},
+			availabilityHeight: this.availabilityHeight(),
+			groupHeight: this.groupHeight(),
+			collapsedGroupIds: this.collapsedGroups(),
+			timeslotInterval: this.timeslotInterval(),
 		});
+	});
 
-		this.resizeObserver.observe(this.resourceTitle().nativeElement);
-		this.resizeObserver.observe(this.timeslots().nativeElement);
-		this.resizeObserver.observe(this.calendarInner().nativeElement);
+	/** Stable across layouts, so updated events reuse their DOM. Repeated ids get a counter. */
+	private readonly cardKeys = computed(() => {
+		const keys = new Map<PlacedEvent, string>();
 
-
-	}
-
-	ngOnDestroy(): void {
-		this.resizeObserver.disconnect();
-	}
-
-	// === Private Functions === //
-
-	private calculateBusinessHours(): void {
-		let date = DateTime.fromJSDate(this.date());
-		let todaysBusinessHours = this.calendarSettings()?.businessHours?.[date.weekdayShort?.toLowerCase() ?? ""];
-
-		if (!todaysBusinessHours || !todaysBusinessHours.endTime || !todaysBusinessHours.startTime) {
-			this._hasBusinessHoursToday.set(false);
-			return;
-		}
-
-		this._hasBusinessHoursToday.set(true);
-
-		let [startHour, startMinute] = todaysBusinessHours.startTime.split(":").map(Number);
-
-		let startDate = date.set({
-			hour: startHour,
-			minute: startMinute,
-			second: 0,
-			millisecond: 0,
-		});
-
-		let [endHour, endMinute] = todaysBusinessHours.endTime.split(":").map(Number);
-
-		let endDate = date.set({
-			hour: endHour,
-			minute: endMinute,
-			second: 0,
-			millisecond: 0,
-		});
-
-		for (let time of this.times()) {
-			let [currentHour, currentMinute] = time.split(":").map(Number);
-
-			let currentDate = date.set({
-				hour: currentHour,
-				minute: currentMinute,
-				second: 0,
-				millisecond: 0,
-			});
-
-			this.todaysBusinessHours[time] = (startDate <= currentDate && endDate >= currentDate);
-		}
-	}
-
-	private assignLanes(events: ExtendedCalendarEvent[]): { events: ExtendedCalendarEvent[], lanes: any[] } {
-		const lanes: any[] = [];
-
-		let overlaps = (a: ExtendedCalendarEvent, b: ExtendedCalendarEvent): boolean => {
-			const aStart = DateTime.fromJSDate(a.startDate);
-			const aEnd = DateTime.fromJSDate(a.endDate);
-			const bStart = DateTime.fromJSDate(b.startDate);
-			const bEnd = DateTime.fromJSDate(b.endDate);
-			return (aStart < bEnd && aEnd > bStart);
-		}
-
-
-		for (const event of events) {
-			event.lane = 0;
-			let placed = false;
-
-			let resource = this.resources().find(r => r.id == event.resourceId);
-
-
-			for (let i: number = 0; i < lanes.length; i++) {
-				if (!overlaps(event, lanes[i][lanes[i].length - 1])) {
-					lanes[i].push(event);
-					event.lane = i + 1;
-
-					placed = true;
-					break;
-				}
+		for (const row of this.layout().rows) {
+			if (row.kind === 'group') {
+				continue;
 			}
 
-			if (!placed) {
-				lanes.push([event]);
-				event.lane = lanes.length;
-			}
-
-
-			if (resource?.availability?.enabled) {
-				event.lane += 1;
+			const occurrences = new Map<string, number>();
+			for (const placed of row.placed) {
+				const occurrence = occurrences.get(placed.event.id) ?? 0;
+				occurrences.set(placed.event.id, occurrence + 1);
+				keys.set(placed, `${placed.event.id}#${occurrence}`);
 			}
 		}
 
-		return {
-			events,
-			lanes
-		};
-	}
+		return keys;
+	});
 
-	private updateResourceListZIndex(): void {
-		if (!this.timeline() || !this.resourceList()) {
-			return;
+	private readonly geometry = computed<TimelineGeometry>(() => {
+		const minimumWidth = (MINUTES_IN_A_DAY / this.labelInterval()) * this.slotLabelWidth();
+		const width = Math.max(minimumWidth, this.viewport().width - this.resourceColumnWidth());
+
+		return { width, pixelsPerMinute: width / MINUTES_IN_A_DAY };
+	});
+
+	private readonly rowWindow = computed(() => this.rowWindowAt(this.windowTop()), { equal: isSameRowWindow });
+	private readonly minuteWindow = computed(() => this.minuteWindowAt(this.windowLeft()), {
+		equal: isSameMinuteWindow,
+	});
+
+	private readonly formatMinute = computed(() => createMinuteFormatter(this.calendarSettings().locale ?? 'en'));
+
+	protected readonly headerHeight = HEADER_HEIGHT;
+	protected readonly resourceLabelText = computed(() => this.calendarSettings().resourceLabelText ?? 'Resources');
+	protected readonly canCollapse = computed(() => this.calendarSettings().enableResourceCollapse !== false);
+	protected readonly timelineWidth = computed(() => this.geometry().width);
+	protected readonly totalHeight = computed(() => this.layout().totalHeight);
+	protected readonly slotWidth = computed(() => this.timeslotInterval() * this.geometry().pixelsPerMinute);
+	protected readonly labelWidth = computed(() => this.labelInterval() * this.geometry().pixelsPerMinute);
+
+	protected readonly timeLabels = computed(() => {
+		const { startMinute, endMinute } = this.minuteWindow();
+		const { pixelsPerMinute } = this.geometry();
+		const interval = this.labelInterval();
+		const format = this.formatMinute();
+		const labels: { minute: number; text: string; left: number }[] = [];
+
+		for (let minute = Math.floor(startMinute / interval) * interval; minute < endMinute; minute += interval) {
+			labels.push({ minute, text: format(minute), left: minute * pixelsPerMinute });
 		}
 
-		const timelineRect =
-			this.timeline().nativeElement.getBoundingClientRect();
+		return labels;
+	});
 
-		const resourceRect =
-			this.resourceList().nativeElement.getBoundingClientRect();
+	protected readonly offHours = computed(() => {
+		const { pixelsPerMinute } = this.geometry();
 
-		const overlaps =
-			timelineRect.left < resourceRect.right &&
-			timelineRect.right > resourceRect.left;
+		return findOffHours(this.calendarSettings(), this.date()).map(({ startMinute, endMinute }) => ({
+			left: startMinute * pixelsPerMinute,
+			width: (endMinute - startMinute) * pixelsPerMinute,
+		}));
+	});
 
-		this._resourceListAboveTimeline.set(overlaps);
-	}
+	protected readonly nowOffset = computed(() => {
+		const minute = minuteOfDay(this.now(), this.date(), this.calendarSettings().timezone);
+		return minute === null ? null : minute * this.geometry().pixelsPerMinute;
+	});
 
-	// === Public Functions === //
-
-	public toggleResource(resourceId: string, skipChangeDetection: boolean = false) {
-		this.collapsedResources.update(set => {
-			const next = new Set(set);
-
-			if (next.has(resourceId)) {
-				next.delete(resourceId);
-			} else {
-				next.add(resourceId);
-			}
-
-			return next;
-		});
-
-		if (!skipChangeDetection) {
-			this.cdr.detectChanges();
-			this.updateResourceListZIndex();
-		}
-	}
-
-	public refreshCalendar() {
-		this.cdr.detectChanges();
-		this.updateResourceListZIndex();
-	}
-
-	public getTimeslotBusinessHour(time: TimeSlot): any {
-		return this.todaysBusinessHours[time];
-	}
-
-	public onCalendarScroll(): void {
-		this.updateResourceListZIndex();
-	}
-
-	public get currentTimeInPixels(): number {
-		const width = this.timeslots().nativeElement.scrollWidth;
-		const minutes = DateTime.now().diff(DateTime.now().startOf('day'), 'minutes').minutes;
-		const pxPerMin = width / MINUTES_IN_A_DAY;
-
-		return Math.ceil(minutes * pxPerMin + this.resourceTitle().nativeElement.clientWidth);
-	}
-
-	public getEventGridStyle(calendarWidth: number, resourceWidth: number) {
-		var totalWidth = calendarWidth - resourceWidth;
-
-		return {
-			gridTemplateColumns: `repeat(${MINUTES_IN_A_DAY}, ${totalWidth / MINUTES_IN_A_DAY}px)`,
-		}
-	}
-
-	public getResourceAvailabilityClass(time: TimeSlot, resourceId: string): string {
-		let resource = this.resources().find(r => r.id === resourceId);
-
-		if (!resource?.availability?.enabled) {
-			return "";
-		}
-
-		let classes = "";
-		let slots = this.getAvailabilitySlots(time, resourceId);
-
-		if (resource.availability.removeSlots) {
-			if (slots == 0) {
-				classes += `${resource.availability.fullClass ?? ""} full`;
-			} else {
-				classes += `${resource.availability.freeClass ?? ""} free`;
-			}
-		} else {
-			if (slots >= resource.availability.maxSlots) {
-				classes += `${resource.availability.fullClass ?? ""} full`;
-			} else {
-				classes += `${resource.availability.freeClass ?? ""} free`;
-			}
-		}
-
-		return classes;
-	}
-
-	public getResourceAvailabilityStyle(time: TimeSlot): {} {
-		let endTime = addDurationToTimeslot(this.calendarSettings().timeslotInterval ?? 30, time);
-
-		const offset = 1;
-		const [startHour, startMinute] = time.split(':').map(Number);
-		const [endHour, endMinute] = endTime.split(':').map(Number);
-
-		const startMinutes = startHour * 60 + startMinute;
-		const endMinutes = endHour * 60 + endMinute;
-
-		return {
-			gridColumnStart: `${(startMinutes + offset)}`,
-			gridColumnEnd: `${(endMinutes + offset)}`,
-			width: `100%`,
-		};
-	}
-
-	public getAvailabilitySlots(time: TimeSlot, resourceId: string): number {
-		let resource = this.resources().find(r => r.id == resourceId);
-
-		if (!resource?.availability?.enabled) {
-			return 0;
-		}
-
-		let slots = 0;
-
-		if (resource?.availability?.maxSlots != 0 && resource.availability.removeSlots) {
-			slots = resource?.availability?.maxSlots;
-		}
-
-
-		let events = this.events().filter(event => event.resourceId == resourceId);
-		
-		let [hour, min] = time.split(":").map(Number);
-		let date = DateTime.fromJSDate(this.date()).set({
-			hour,
-			minute: min,
-			second:0,
-			millisecond:0
-		});
-
-		for (let event of events) {
-			let startDate = DateTime.fromJSDate(event.startDate);
-			let endDate = DateTime.fromJSDate(event.endDate);
-
-			if (startDate <= date && date < endDate) {
-
-				if (!resource.availability?.removeSlots) {
-					slots += event.slots ?? 0;
-				} else {
-					slots -= event.slots ?? 0;
-
-					if (slots < 0) {
-						slots = 0;
-					}
-				}
-			}
-		}
-
-		return slots;
-	}
-
-	public getEventStyle(event: CalendarEvent): {} {
-		const offset = 1;
-		const startMinutes = DateTime.fromJSDate(event.startDate).diff(DateTime.fromJSDate(event.startDate).startOf('day'), 'minutes').minutes;
-		const endMinutes = DateTime.fromJSDate(event.endDate).diff(DateTime.fromJSDate(event.endDate).startOf('day'), 'minutes').minutes;
-
-		return {
-			gridColumnStart: `${(startMinutes + offset)}`,
-			gridColumnEnd: `${(endMinutes + offset)}`,
-			width: `100%`,
-		};
-	}
-
-	public groupVisilityChanged(group: CalendarResourceGroup): void {
-		group.expanded = !group.expanded;
-	}
-
-
-	public getCalendarEvents(resourceId: string) {
-		let events: ExtendedCalendarEvent[] = this.eventsAtCurrentDate().filter((_event: ExtendedCalendarEvent) => _event.resourceId == resourceId);
-		return this.assignLanes(events).events;
-	}
-
-	public getCalendarWidth() {
-		return `${this.timeslots().nativeElement.clientWidth}px`;
-	}
-
-	public getResourceHeight(resourceId: string, eventType: "GROUPED" | "UNGROUPED" = "UNGROUPED") {
-		let height = 0;
-		let availabilityHeight = 0;
-		let resource = this.resources().find(r => r.id == resourceId);
+	protected readonly visibleRows = computed<VisibleRow[]>(() => {
+		const { first, last } = this.rowWindow();
 		const collapsed = this.collapsedResources();
 
-		const eventTemplate = this.eventTemplate();
+		return this.layout()
+			.rows.slice(first, last)
+			.map((row): VisibleRow => {
+				if (row.kind === 'group') {
+					return { kind: 'group', key: `group:${row.group.id}`, row };
+				}
 
-		if (resource?.availability?.enabled) {
-			availabilityHeight = 18; //18px 
-		}
+				return {
+					kind: 'resource',
+					key: `resource:${row.resource.id}`,
+					row,
+					collapsed: collapsed.has(row.resource.id),
+					cards: this.visibleCards(row),
+					segments: this.visibleSegments(row),
+				};
+			});
+	});
 
-		const events = eventType === "GROUPED" ? this.eventsGrouped() : this.eventsUngrouped();
+	constructor() {
+		afterNextRender(() => {
+			this.zone.runOutsideAngular(() => {
+				this.watchViewport();
+				this.watchScroll();
+				this.watchClock();
+			});
+		});
 
-		let laneHeight: { [lane: string]: number } = {};
-		for (const event of events) {
-			const element = event.nativeElement;
+		// A new layout or size can change what the current scroll position shows without a scroll event.
+		afterRenderEffect(() => {
+			this.layout();
+			this.geometry();
+			const isMeasured = this.viewport().width > 0;
 
-			if (element.getAttribute('data-resource-id') !== resourceId) {
-				continue;
-			}
-
-			let lane = element.getAttribute('data-lane');
-
-			if (!lane) {
-				continue;
-			}
-
-			if (!laneHeight[lane]) {
-				laneHeight[lane] = element.clientHeight;
-				continue;
-			}
-
-			if (laneHeight[lane] < element.clientHeight) {
-				laneHeight[lane] = element.clientHeight;
-			}
-		}
-
-		for (let [_, value] of Object.entries(laneHeight)) {
-			height += value;
-		}
-
-		if (height == 0) {
-			if (!this.calendarSettings().enableResourceCollapse || !collapsed.has(resourceId)) {
-				height = eventTemplate ? 28 : 48;
-			} else {
-				height = 28;
-			}
-		}
-
-		return height + availabilityHeight;
-	}
-
-	private generateTimeslots() {
-		let start = DateTime.fromJSDate(this.date()).startOf('day');
-		let interval = this.calendarSettings().timeslotInterval ?? 30;
-
-		let timeslots: TimeSlot[] = [];
-
-		for (let index = 0; index < (MINUTES_IN_A_DAY / interval); index++) {
-			let timeDate = start.plus(
-				{ minutes: (interval * index) }
-			);
-
-			timeslots.push(timeDate.toFormat("HH:mm") as TimeSlot);
-		}
-
-		this._times.set(timeslots);
-		this._timeslotAmount.set(timeslots.length);
-	}
-
-	public getResourcesWithNoGroup(): CalendarResource[] {
-		return this.resources().filter((resource: CalendarResource) => {
-			return !resource.groupId
-				|| !this.resourceGroups
-				|| !this.resourceGroups().find((group: CalendarResourceGroup) => {
-					return group.id == resource.groupId
-				})
+			untracked(() => {
+				if (isMeasured && !this.hasScrolledInitially) {
+					this.jumpToCurrentTime();
+				} else {
+					this.syncWindow();
+				}
+			});
 		});
 	}
 
-	public getResourcesInGroup(groupId: string): CalendarResource[] {
-		return this.resources().filter((resource: CalendarResource) => {
-			return resource.groupId == groupId
-		});
+	toggleResource(resourceId: string): void {
+		this.collapsedResources.update((collapsed) => toggled(collapsed, resourceId));
 	}
 
-	public shouldTimeLabelBeVisible(time: string) {
-		let [hour, minutes] = time.split(":");
-		let interval = this.calendarSettings().timeslotLabelInterval ?? 30;
-		let totalMinutes = Number(hour) * 60 + Number(minutes);
-
-		return totalMinutes % interval == 0;
-	}
-
-	/**
-	 *  @summary Set the timeslotInterval after the calendar has been initialized
-	 *
-	 *  @param timeslotInterval - should be a number between (1 - 1440)
-	 *
-	 *  @author Grimfilerino
-	 *
-	 * */
-	public set timeslotInterval(timeslotInterval: number) {
-		if (!this._hasRendered()) {
-			return;
-		}
-
-		if (this.calendarSettings()) {
-			this.calendarSettings().timeslotInterval = timeslotInterval;
-			this.generateTimeslots();
-		}
-	}
-
-	/**
-	 *  @summary Set the timeslotInterval after the calendar has been initialized
-	 *
-	 *  @param timeslotInterval - should be a number between (1 - 1440)
-	 *
-	 *  @author Grimfilerino
-	 *
-	 * */
-	public set timeslotLabelInterval(timeslotLabelInterval: number) {
-		if (!this._hasRendered()) {
-			return;
-		}
-
-		if (this.calendarSettings()) {
-			this.calendarSettings().timeslotLabelInterval = timeslotLabelInterval;
-			this.generateTimeslots();
-		}
-	}
-
-	/**
-	 *	Jump to the current time in the calendar and update z-index of resourceList for timeline style
-	 *
-	 *	@param [offset=0] optional to offset it, positive numbers is right and negative numbers is left 
-	 */
-	public jumpToCurrentTime(offset: number = 0): void {
-		this.calendarInner().nativeElement.scrollTo({ left: this.timeLineOffset() + offset });
-		this.updateResourceListZIndex();
-	}
-
-	public getResourceCollapsedStatus(resourceId: string): boolean {
+	getResourceCollapsedStatus(resourceId: string): boolean {
 		return this.collapsedResources().has(resourceId);
 	}
+
+	/** Rebuilds the calendar after inputs were changed in place. New references update by themselves. */
+	refreshCalendar(): void {
+		this.refreshCount.update((count) => count + 1);
+	}
+
+	/** @param offset px to add; negative values leave room to the left of the current time. */
+	jumpToCurrentTime(offset = 0): void {
+		const now = new Date();
+		this.scrollToMinute(minuteOfDay(now, now, this.calendarSettings().timezone) ?? 0, offset);
+	}
+
+	scrollToTime(time: TimeSlot): void {
+		this.scrollToMinute(parseMinute(time));
+	}
+
+	protected toggleGroup(group: CalendarResourceGroup): void {
+		this.collapsedGroups.update((collapsed) => toggled(collapsed, group.id));
+		this.resourceGroupToggled.emit({ [group.id]: !this.collapsedGroups().has(group.id) });
+	}
+
+	protected activate(event: CalendarEvent): void {
+		if (this.eventInteractive()) {
+			this.eventClicked.emit({ resourceId: event.resourceId, eventId: event.id, event });
+		}
+	}
+
+	protected activateWithKeyboard(keyboardEvent: KeyboardEvent, event: CalendarEvent): void {
+		const isActivationKey = keyboardEvent.key === 'Enter' || keyboardEvent.key === ' ';
+
+		// Controls inside a template turn these keys into a click, which already bubbles to the card.
+		if (!isActivationKey || keyboardEvent.target !== keyboardEvent.currentTarget || !this.eventInteractive()) {
+			return;
+		}
+
+		keyboardEvent.preventDefault();
+		if (!keyboardEvent.repeat) {
+			this.activate(event);
+		}
+	}
+
+	private visibleCards(row: ResourceRow): VisibleCard[] {
+		const { pixelsPerMinute } = this.geometry();
+		const keys = this.cardKeys();
+		const format = this.formatMinute();
+
+		return eventsInWindow(row, this.minuteWindow()).map((placed) => ({
+			key: keys.get(placed) ?? placed.event.id,
+			event: placed.event,
+			label: `${placed.event.title}, ${format(placed.startMinute)}–${format(placed.endMinute)}`,
+			left: placed.startMinute * pixelsPerMinute,
+			top: row.availabilityHeight + placed.lane * row.laneHeight,
+			width: (placed.endMinute - placed.startMinute) * pixelsPerMinute,
+		}));
+	}
+
+	private visibleSegments(row: ResourceRow): VisibleSegment[] {
+		const { pixelsPerMinute } = this.geometry();
+		const { startMinute, endMinute } = this.minuteWindow();
+
+		return row.availability
+			.filter((segment) => segment.startMinute < endMinute && segment.endMinute > startMinute)
+			.map((segment) => ({
+				segment,
+				left: segment.startMinute * pixelsPerMinute,
+				width: (segment.endMinute - segment.startMinute) * pixelsPerMinute,
+			}));
+	}
+
+	private rowWindowAt(top: number): RowWindow {
+		const bottom = top + Math.max(0, this.viewport().height - HEADER_HEIGHT);
+		return rowsInWindow(this.layout().rows, top - OVERSCAN_HEIGHT, bottom + OVERSCAN_HEIGHT, 0);
+	}
+
+	/** Snapped to whole chunks, so scrolling within a chunk changes nothing. */
+	private minuteWindowAt(left: number): MinuteWindow {
+		const { width, pixelsPerMinute } = this.geometry();
+		const visibleWidth = Math.max(0, this.viewport().width - this.resourceColumnWidth());
+		// The stored offset can exceed a timeline that just became narrower.
+		const visibleLeft = Math.min(left, Math.max(0, width - visibleWidth));
+		const chunk = CHUNK_MINUTES * Math.ceil(MINIMUM_CHUNK_WIDTH / (CHUNK_MINUTES * pixelsPerMinute));
+		const overscan = OVERSCAN_WIDTH / pixelsPerMinute;
+		const start = Math.floor((visibleLeft / pixelsPerMinute - overscan) / chunk) * chunk;
+		const end = Math.ceil(((visibleLeft + visibleWidth) / pixelsPerMinute + overscan) / chunk) * chunk;
+
+		return { startMinute: Math.max(0, start), endMinute: Math.min(MINUTES_IN_A_DAY, end) };
+	}
+
+	private syncWindow(): void {
+		const { scrollTop, scrollLeft } = this.scroller().nativeElement;
+
+		if (!isSameRowWindow(this.rowWindowAt(scrollTop), this.rowWindow())) {
+			this.windowTop.set(scrollTop);
+		}
+		if (!isSameMinuteWindow(this.minuteWindowAt(scrollLeft), this.minuteWindow())) {
+			this.windowLeft.set(scrollLeft);
+		}
+	}
+
+	private scrollToMinute(minute: number, offset = 0): void {
+		this.hasScrolledInitially = true;
+		this.scroller().nativeElement.scrollLeft = Math.max(0, minute * this.geometry().pixelsPerMinute + offset);
+		this.syncWindow();
+	}
+
+	private watchViewport(): void {
+		const element = this.scroller().nativeElement;
+		const measure = () => this.viewport.set({ width: element.clientWidth, height: element.clientHeight });
+		const observer = new ResizeObserver(measure);
+
+		measure();
+		observer.observe(element);
+		this.destroyRef.onDestroy(() => observer.disconnect());
+	}
+
+	private watchScroll(): void {
+		const element = this.scroller().nativeElement;
+		let frame: number | null = null;
+
+		const onScroll = () => {
+			frame ??= requestAnimationFrame(() => {
+				frame = null;
+				this.syncWindow();
+			});
+		};
+
+		element.addEventListener('scroll', onScroll, { passive: true });
+		this.destroyRef.onDestroy(() => {
+			element.removeEventListener('scroll', onScroll);
+			if (frame !== null) {
+				cancelAnimationFrame(frame);
+			}
+		});
+	}
+
+	private watchClock(): void {
+		let timer: ReturnType<typeof setTimeout>;
+
+		const scheduleNextMinute = () => {
+			timer = setTimeout(
+				() => {
+					this.now.set(new Date());
+					scheduleNextMinute();
+				},
+				MILLISECONDS_IN_A_MINUTE - (Date.now() % MILLISECONDS_IN_A_MINUTE),
+			);
+		};
+
+		scheduleNextMinute();
+		this.destroyRef.onDestroy(() => clearTimeout(timer));
+	}
+}
+
+function isSameRowWindow(a: RowWindow, b: RowWindow): boolean {
+	return a.first === b.first && a.last === b.last;
+}
+
+function isSameMinuteWindow(a: MinuteWindow, b: MinuteWindow): boolean {
+	return a.startMinute === b.startMinute && a.endMinute === b.endMinute;
+}
+
+function toggled(ids: ReadonlySet<string>, id: string): ReadonlySet<string> {
+	const next = new Set(ids);
+
+	if (!next.delete(id)) {
+		next.add(id);
+	}
+
+	return next;
+}
+
+function parseMinute(time: string): number {
+	const [hour, minute] = time.split(':').map(Number);
+	return hour * 60 + minute;
+}
+
+/** Remembers its results: every visible card needs two of at most 1440 possible texts. */
+function createMinuteFormatter(locale: string): (minute: number) => string {
+	const pipe = new FormatTimeSlotPipe();
+	const texts = new Map<number, string>();
+
+	return (minute) => {
+		let text = texts.get(minute);
+
+		if (text === undefined) {
+			const hours = String(Math.floor(minute / 60) % 24).padStart(2, '0');
+			const minutes = String(Math.floor(minute % 60)).padStart(2, '0');
+			text = pipe.transform(`${hours}:${minutes}`, locale);
+			texts.set(minute, text);
+		}
+
+		return text;
+	};
+}
+
+/** Days without configured hours are not shaded. */
+function findOffHours(settings: CalendarSettings, date: Date): MinuteWindow[] {
+	const zoned = DateTime.fromJSDate(date).setZone(settings.timezone);
+	const day = zoned.isValid ? zoned : DateTime.fromJSDate(date);
+	const hours = settings.businessHours?.[day.setLocale('en').toFormat('ccc').toLowerCase()];
+
+	if (!hours?.startTime || !hours.endTime) {
+		return [];
+	}
+
+	const open = parseMinute(hours.startTime);
+	const close = parseMinute(hours.endTime);
+
+	// Closing after midnight leaves a single gap between closing and opening.
+	const closed =
+		close <= open
+			? [{ startMinute: close, endMinute: open }]
+			: [
+					{ startMinute: 0, endMinute: open },
+					{ startMinute: close, endMinute: MINUTES_IN_A_DAY },
+				];
+
+	return closed.filter(({ startMinute, endMinute }) => endMinute > startMinute);
 }

@@ -3,49 +3,288 @@ MIT License
 Copyright (c) 2026 Grimfilerino 
 */
 
-@import url('https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/regular/style.css');
-@import url('https://fonts.googleapis.com/css2?family=Roboto:ital,wght@0,100..900;1,100..900&display=swap');
-@import "tailwindcss";
-
+/* The --epochx-* properties are read here and never declared, so any ancestor can set them. */
 :host {
-	--text-color: #000;
-	--grid-color: #a1a1a1;
-	--background-color: #fff;
-	--full-color:#9b111e;
-	--free-color:#228b22;
-	--business-color: #99999950;
-	--icon-color: #000;
+	--_epochx-background: var(--epochx-background, #fff);
+	--_epochx-header: var(--epochx-header-background, var(--_epochx-background));
+	--_epochx-group: var(--epochx-group-background, #e5e5e5);
+	--_epochx-grid: var(--epochx-grid, #e5e5e5);
+	--_epochx-grid-strong: var(--epochx-grid-strong, #cfcfcf);
+	--_epochx-now: var(--epochx-now, #ef4444);
+
+	display: block;
+	width: 100%;
+	height: 100%;
+	color: var(--epochx-text, #000);
+	background-color: var(--_epochx-background);
 }
 
-.my-calendar {
-    font-family: 'Roboto', sans-serif;
+.epochx-timeline {
+	position: relative;
+	box-sizing: border-box;
+	width: 100%;
+	height: 100%;
+	overflow: auto;
+	isolation: isolate;
 }
 
-i.ph.time-indicator{
-    left: -8.5px;
+.epochx-content,
+.epochx-body {
+	position: relative;
 }
 
-.free {
-	background-color:var(--free-color);
+.epochx-header {
+	position: sticky;
+	top: 0;
+	z-index: 3;
+	display: flex;
+	background-color: var(--_epochx-header);
+	box-shadow: inset 0 -1px 0 var(--_epochx-grid-strong);
 }
 
-.full {
-	background-color:var(--full-color);
+.epochx-corner {
+	position: sticky;
+	left: 0;
+	z-index: 1;
+	box-sizing: border-box;
+	flex: none;
+	overflow: hidden;
+	font-size: 1.125rem;
+	font-weight: 700;
+	line-height: 1.75rem;
+	text-align: center;
+	background-color: var(--_epochx-header);
+	box-shadow: inset -1px -1px 0 var(--_epochx-grid-strong);
 }
 
-.not-business-hour {
-	color:var(--business-color);
+.epochx-time-labels {
+	position: relative;
+	flex: none;
+	overflow: hidden;
 }
 
-.text {
-	color:var(--text-color);
+.epochx-time-label {
+	position: absolute;
+	top: 0;
+	box-sizing: border-box;
+	padding-left: 4px;
+	overflow: hidden;
+	font-size: 0.875rem;
+	font-weight: 700;
+	line-height: 30px;
+	white-space: nowrap;
 }
 
-.ph {
-	color:var(--icon-color);
+.epochx-resource-column {
+	position: sticky;
+	left: 0;
+	z-index: 2;
+	height: 100%;
+	background-color: var(--_epochx-background);
 }
 
-.bg {
-	background-color:var(--background-color);
+.epochx-resource-cell,
+.epochx-group-cell {
+	position: absolute;
+	left: 0;
+	box-sizing: border-box;
+	display: flex;
+	align-items: center;
+	width: 100%;
+	overflow: hidden;
+	font-size: 1.125rem;
+	border-right: 1px solid var(--_epochx-grid-strong);
+	border-bottom: 1px solid var(--_epochx-grid-strong);
 }
 
+.epochx-resource-cell {
+	padding-left: 8px;
+}
+
+.epochx-group-cell {
+	font-weight: 700;
+	background-color: var(--_epochx-group);
+}
+
+.epochx-cell-title {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.epochx-toggle {
+	display: flex;
+	flex: none;
+	align-items: center;
+	max-width: 100%;
+	padding: 4px;
+	border: 0;
+	font: inherit;
+	color: inherit;
+	background: none;
+	cursor: pointer;
+}
+
+.epochx-toggle:focus-visible {
+	outline: 2px solid var(--epochx-focus, #2563eb);
+	outline-offset: -2px;
+}
+
+.epochx-caret {
+	flex: none;
+	color: var(--epochx-icon, #000);
+}
+
+.is-collapsed .epochx-caret {
+	transform: rotate(180deg);
+}
+
+.epochx-lanes {
+	position: absolute;
+	top: 0;
+	height: 100%;
+	isolation: isolate;
+}
+
+.epochx-grid,
+.epochx-off-hours {
+	position: absolute;
+	top: 0;
+	height: 100%;
+	pointer-events: none;
+}
+
+.epochx-grid {
+	left: 0;
+	width: 100%;
+	background-image:
+		repeating-linear-gradient(
+			to right,
+			var(--_epochx-grid-strong) 0 1px,
+			transparent 1px var(--_epochx-label-width)
+		),
+		repeating-linear-gradient(to right, var(--_epochx-grid) 0 1px, transparent 1px var(--_epochx-slot-width));
+}
+
+.epochx-off-hours {
+	background-color: var(--epochx-off-hours, #99999926);
+}
+
+.epochx-group-band,
+.epochx-row {
+	position: absolute;
+	left: 0;
+	width: 100%;
+	box-shadow: inset 0 -1px 0 var(--_epochx-grid-strong);
+}
+
+.epochx-group-band {
+	background-color: var(--_epochx-group);
+}
+
+/* Each row is its own stacking context; raising it lets a grown card cover the rows around it. */
+.epochx-row {
+	z-index: 0;
+	contain: layout;
+}
+
+.epochx-row:focus-within {
+	z-index: 1;
+}
+
+.epochx-row:hover {
+	z-index: 2;
+}
+
+.epochx-availability {
+	position: absolute;
+	top: 0;
+	box-sizing: border-box;
+	overflow: hidden;
+	font-size: 0.75rem;
+	line-height: 18px;
+	text-align: center;
+	white-space: nowrap;
+}
+
+.epochx-availability.free {
+	background-color: var(--epochx-free, #228b22);
+}
+
+.epochx-availability.full {
+	background-color: var(--epochx-full, #9b111e);
+}
+
+.epochx-event {
+	position: absolute;
+	z-index: 0;
+	box-sizing: border-box;
+	min-width: 8px;
+}
+
+.epochx-event.is-interactive {
+	cursor: pointer;
+}
+
+.epochx-event:focus-within {
+	z-index: 1;
+}
+
+.epochx-event:hover {
+	z-index: 2;
+}
+
+.epochx-event:focus-visible {
+	outline: 2px solid var(--epochx-focus, #2563eb);
+	outline-offset: 1px;
+}
+
+.epochx-card {
+	display: flex;
+	gap: 4px;
+	align-items: center;
+	box-sizing: border-box;
+	height: calc(100% - 2px);
+	margin: 1px;
+	padding: 4px;
+	overflow: hidden;
+	white-space: nowrap;
+	background-color: var(--epochx-event-background, #90a1b9);
+	border-radius: 4px;
+	transition: transform 150ms ease-in-out;
+}
+
+.epochx-event:hover .epochx-card {
+	transform: scale(1.05);
+}
+
+.epochx-card-bar {
+	flex: none;
+	align-self: stretch;
+	width: 4px;
+	background-color: #fe9a00;
+	border-radius: 4px;
+}
+
+.epochx-card-subtitle {
+	font-size: 0.75rem;
+}
+
+.epochx-now {
+	position: absolute;
+	top: 0;
+	z-index: 3;
+	height: 100%;
+	border-left: 1px solid var(--_epochx-now);
+	pointer-events: none;
+}
+
+.epochx-now::before {
+	position: absolute;
+	top: 0;
+	left: -5px;
+	border: 5px solid transparent;
+	border-top-color: var(--_epochx-now);
+	border-bottom-width: 0;
+	content: '';
+}

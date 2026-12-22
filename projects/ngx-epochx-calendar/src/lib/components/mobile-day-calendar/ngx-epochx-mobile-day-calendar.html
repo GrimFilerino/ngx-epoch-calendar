@@ -1,0 +1,119 @@
+<div class="epochx-mobile">
+	<div class="epochx-mobile-header">
+		<button
+			type="button"
+			class="epochx-mobile-step epochx-mobile-previous"
+			[attr.aria-label]="previousLabel()"
+			[disabled]="!hasPrevious()"
+			(click)="step(-1)"
+		></button>
+
+		<div #chipStrip class="epochx-mobile-chips">
+			@for (chip of chips(); track chip.resource.id) {
+				<button
+					#chipButton
+					type="button"
+					class="epochx-mobile-chip"
+					[attr.aria-pressed]="chip.resource.id === activeId()"
+					(click)="select(chip.resource.id)"
+				>
+					@if (resourceTemplate(); as template) {
+						<ng-container [ngTemplateOutlet]="template" [ngTemplateOutletContext]="chip.context" />
+					} @else {
+						<span class="epochx-mobile-chip-title">{{ chip.resource.title }}</span>
+						<span class="epochx-mobile-chip-count">{{ chip.count }}</span>
+					}
+				</button>
+			}
+		</div>
+
+		<button
+			type="button"
+			class="epochx-mobile-step epochx-mobile-next"
+			[attr.aria-label]="nextLabel()"
+			[disabled]="!hasNext()"
+			(click)="step(1)"
+		></button>
+	</div>
+
+	<div
+		#scroller
+		class="epochx-mobile-scroller"
+		[class.epochx-mobile-scroller-sideways]="scrollsSideways()"
+		role="region"
+		tabindex="0"
+		[attr.aria-label]="activeResource()?.title"
+	>
+		<div
+			class="epochx-mobile-day"
+			[style.height.px]="dayHeight()"
+			[style.--epochx-hour-height]="hourHeight() + 'px'"
+			[style.--epochx-timeslot-height]="timeslotHeight() + 'px'"
+		>
+			<div class="epochx-mobile-gutter" [style.width.px]="gutterWidth + availabilityWidth()">
+				@for (label of timeLabels(); track label.text) {
+					<span class="epochx-mobile-time" [style.top.px]="label.top" [style.width.px]="gutterWidth">{{
+						label.text
+					}}</span>
+				}
+
+				@for (item of availability(); track item.segment.startMinute) {
+					<div
+						[class]="item.segment.cssClass"
+						class="epochx-availability"
+						[style.left.px]="gutterWidth"
+						[style.width.px]="availabilityWidth()"
+						[style.top.px]="item.top"
+						[style.height.px]="item.height"
+					>
+						@if (availabilityTemplate(); as template) {
+							<ng-container [ngTemplateOutlet]="template" [ngTemplateOutletContext]="item.context" />
+						} @else {
+							{{ item.segment.label }}
+						}
+					</div>
+				}
+			</div>
+
+			<div class="epochx-mobile-lanes" [style.width.px]="lanesWidth()">
+				@if (isEmpty()) {
+					<p class="epochx-mobile-empty">{{ emptyLabel() }}</p>
+				}
+
+				@for (card of visibleCards(); track card.event.id) {
+					<div
+						class="epochx-event"
+						role="button"
+						tabindex="0"
+						[attr.aria-label]="card.ariaLabel"
+						[attr.data-event-id]="card.event.id"
+						[style.left.px]="card.left"
+						[style.top.px]="card.top"
+						[style.width.px]="card.width"
+						[style.height.px]="card.height"
+						(click)="openEvent(card.event)"
+						(keydown.enter)="onCardKeydown($event, card.event)"
+						(keydown.space)="onCardKeydown($event, card.event)"
+					>
+						@if (eventTemplate(); as template) {
+							<ng-container [ngTemplateOutlet]="template" [ngTemplateOutletContext]="card.context" />
+						} @else {
+							<div
+								[class]="card.event.class"
+								class="epochx-mobile-card"
+								[style.border-left-color]="card.event.color"
+							>
+								<span class="epochx-mobile-card-title">{{ card.event.title }}</span>
+								<span class="epochx-mobile-card-detail">{{ card.timeLabel }} {{ card.event.subTitle }}</span>
+							</div>
+						}
+					</div>
+				}
+
+				@if (nowTop() !== null) {
+					<div class="epochx-now" [style.top.px]="nowTop()"></div>
+				}
+			</div>
+		</div>
+	</div>
+</div>

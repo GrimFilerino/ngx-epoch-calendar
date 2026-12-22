@@ -3,222 +3,187 @@ MIT License
 Copyright (c) 2026 Grimfilerino 
 -->
 
-<div class="my-calendar relative w-full h-full bg">
-	@if(calendarSettings()) {
-    <div #calendarInner class="calendar-inner overflow-scroll relative w-full h-full" (scroll)="onCalendarScroll()">
-		@if(times() && resources()){
-        <!-- Resource labels -->
-		<div #resourceList class="resources bg-white w-50 h-full border-b border-t border-neutral-200 sticky left-0" [style.z-index]="resourceListAboveTimeline() ? 40 : 20">
-            <!-- Top Resoruce Label -->
-            <div #resourceTitle class="bg-white text-center">
-                <span class="font-bold text-lg text">{{ resourceLabelText() }}</span>
-            </div>
+<ng-template #caret>
+	<svg class="epochx-caret" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+		<path d="M3 6l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+	</svg>
+</ng-template>
 
-            <!-- Ungrouped resource labels -->
-            @for(resource of getResourcesWithNoGroup(); track resource.id; let i = $index) {
-				<div id="{{resource.id}}"
-					class="resource relative bg-white border-t border-neutral-200 before:content-[''] before:block before:w-(--before-width) 
-					before:-translate-y-px before:relative before:left-full before:border-t before:border-neutral-200 z-20"
-					[ngStyle]="{ '--before-width': timeslots.clientWidth + 'px', 'height': getResourceHeight(resource.id) + 'px', 'z-index': (20 + i) }">
-					@if(!resourceTemplate() && resource.title) {
-						<div class="resource-label flex items-center pl-2 bg-white text-lg sticky h-full">
-							<i class="ph" [ngClass]="{
-								'ph-caret-up': collapsedResources().has(resource.id),
-								'ph-caret-down': !collapsedResources().has(resource.id)
-							}"
-						(click)="toggleResource(resource.id)"></i>
-							<span>{{ resource.title }}</span>
-						</div>
-					} @else {
-						<ng-container *ngTemplateOutlet="resourceTemplate(); context:{
-							$implicit: resource,
-							collapsed: collapsedResources().has(resource.id)
-						}"></ng-container>
-					}
-				</div>
-            }
-
-            <!-- Grouped resources labels -->
-            @for(group of resourceGroups(); track group.id) {
-            <div class="resource-groups">
-                <div class="group-label relative font-bold bg-neutral-200 border-t border-neutral-200 before:content-[''] before:block before:w-(--before-width) 
-				before:-translate-y-px before:relative before:left-full before:border-t before:border-neutral-200 z-20"
-                    [ngStyle]="{ '--before-width': timeslots.clientWidth  + 'px'}">
-                    <div class="content flex items-center">
-                        <i class="ph text-lg" (click)="group.expanded = !group.expanded" >{{group.expanded ? 'caret-down' : 'caret-up'}}</i>
-                        <span class="text-lg">{{ group.title }}</span>
-                    </div>
-                </div>
-
-                <!-- Resource labels in group -->
-                @if(group.expanded) {
-                    @for(resource of getResourcesInGroup(group.id); track resource.id; let i = $index) {
-                    <div id="{{resource.id}}"
-                        class="resource relative bg-white border-t border-neutral-200 before:content-['']  before:block before:w-(--before-width) 
-						before:-translate-y-px before:relative before:left-full before:border-t before:border-neutral-200"
-                        [ngStyle]="{ '--before-width':timeslots.clientWidth + 'px', 'height': getResourceHeight(resource.id, 'GROUPED') + 'px', 'z-index': (20 + i) }">
-						@if(!resourceTemplate() && resource.title) {
-							<div class="resource-label flex items-center pl-2 bg-white text-lg sticky h-full">
-								<i class="ph" [ngClass]="{
-									'ph-caret-up': collapsedResources().has(resource.id),
-									'ph-caret-down': !collapsedResources().has(resource.id)
-								}"
-								(click)="toggleResource(resource.id)"></i>
-								<span class="text">{{ resource.title }}</span>
-							</div>
-						} @else {
-							<ng-container *ngTemplateOutlet="resourceTemplate(); context:{
-								$implicit: resource,
-								collapsed: collapsedResources().has(resource.id)
-							}"></ng-container>
-						}
-                    </div>
-                    }
-                }
-            </div>
-            }
+<div
+	#scroller
+	class="epochx-timeline"
+	role="region"
+	tabindex="0"
+	[attr.aria-label]="resourceLabelText()"
+	[style.scroll-padding-top.px]="headerHeight"
+	[style.scroll-padding-left.px]="resourceColumnWidth()"
+>
+	<div class="epochx-content" [style.width.px]="resourceColumnWidth() + timelineWidth()">
+		<div class="epochx-header" [style.height.px]="headerHeight">
+			<div class="epochx-corner" [style.width.px]="resourceColumnWidth()">
+				@if (resourceHeaderTemplate(); as template) {
+					<ng-container *ngTemplateOutlet="template; context: { $implicit: resourceLabelText() }" />
+				} @else {
+					{{ resourceLabelText() }}
+				}
+			</div>
+			<div class="epochx-time-labels" [style.width.px]="timelineWidth()">
+				@for (label of timeLabels(); track label.minute) {
+					<span class="epochx-time-label" [style.left.px]="label.left" [style.width.px]="labelWidth()">{{ label.text }}</span>
+				}
+			</div>
 		</div>
 
-        <!-- Events and timeslots -->
-        <div class="timeslot-event-container absolute top-0 left-50" [style.height.px]="resourceList.scrollHeight">
-
-            <!-- Timeslots -->
-            <div #timeslots class="timeslots flex flex-row border-b border-t border-neutral-200 h-full bg-transparent last:border-r w-full">
-				@for(time of times(); track time) {
-                <div id="timeslot-{{time}}" class="timeslot border-l border-neutral-200 shrink-0 w-20" 
-				[ngClass]="{'non-business-hour': (hasBusinessHoursToday() && !getTimeslotBusinessHour(time)) }">
-                    <div class="timeslot-label flex items-center justify-center text-sm text-center sticky top-0 bg z-15">
-						@if(shouldTimeLabelBeVisible(time)) {
-							<span class="font-bold text-center text">{{ time | formatTimeslot:(calendarSettings().locale ?? 'en') }}</span>
-						}
-                    </div>
-                </div>
-				}
-            </div>
-
-			<!-- Events -->
-            <div class="event-resource-rows absolute top-7.5 left-0 w-full">
-
-				<!-- Ungrouped reasources and their events -->
-				@for(resource of getResourcesWithNoGroup(); track resource.id) {
-                <div id="{{resource.id}}" class="event-resource-row relative" [ngStyle]="{ 'height' : getResourceHeight(resource.id) + 'px' }">
-                    <div name="event-lane" class="event-lane absolute top-0 left-0 grid" 
-					[style]="getEventGridStyle(calendarInner.scrollWidth, resourceList.clientWidth)">
-						@if(resource?.availability?.enabled) {
-							@for(time of times(); track time) {
-								<div class="availability-{{time}} h-4.5 text-center text-xs"
-									[ngClass]="getResourceAvailabilityClass(time, resource.id)" [ngStyle]="getResourceAvailabilityStyle(time)">
-									<span class="text">
-										{{getAvailabilitySlots(time, resource.id)}}
-									</span>
-								</div>
-							}
-						}
-
-						@for(event of getCalendarEvents(resource.id); track event.id) {
-                        <div #eventUngrouped 
-							name="event"
-							[id]="event.id"
-							class="event absolute" 
-                            [ngStyle]="event.style"
-							[attr.data-resource-id]="resource.id" 
-							[attr.data-lane]="event.lane" 
-							[style.gridRow]="event.lane">
-							@if(!eventTemplate() && event.title) {
-								<div class="bg-slate-400 min-h-12 p-1 rounded-sm relative flex items-center shadow-black hover:scale-105 hover:ease-in-out" 
-								[ngClass]="{ 'min-h-7! h-7' : collapsedResources().has(resource.id) }">
-									@if(!collapsedResources().has(resource.id)) {
-										<div class="h-9 w-1 border-amber-500 rounded-sm bg-amber-500 content-[' '] absolute" [style.borderColor]="event.color" [style.backgroundColor]="event.color"></div>
-									}
-									<span class="pl-3.5 dark:text-white text">{{event.title}}</span>
-									<span class="text-xs text">{{event.subTitle}}</span>
-								</div>
+		<div class="epochx-body" [style.height.px]="totalHeight()">
+			<div class="epochx-resource-column" [style.width.px]="resourceColumnWidth()">
+				@for (item of visibleRows(); track item.key) {
+					@if (item.kind === 'group') {
+						<div
+							class="epochx-group-cell"
+							[attr.data-group-id]="item.row.group.id"
+							[style.top.px]="item.row.top"
+							[style.height.px]="item.row.height"
+						>
+							<button
+								type="button"
+								class="epochx-toggle"
+								[class.is-collapsed]="!item.row.expanded"
+								[attr.aria-expanded]="item.row.expanded"
+								(click)="toggleGroup(item.row.group)"
+							>
+								<ng-container [ngTemplateOutlet]="caret" />
+								<span class="epochx-cell-title">{{ item.row.group.title }}</span>
+							</button>
+						</div>
+					} @else {
+						<div
+							class="epochx-resource-cell"
+							[attr.data-resource-id]="item.row.resource.id"
+							[style.top.px]="item.row.top"
+							[style.height.px]="item.row.height"
+						>
+							@if (resourceTemplate(); as template) {
+								<ng-container
+									*ngTemplateOutlet="
+										template;
+										context: {
+											$implicit: item.row.resource,
+											id: item.row.resource.id,
+											title: item.row.resource.title,
+											metadata: item.row.resource.metadata,
+											collapsed: item.collapsed,
+										}
+									"
+								/>
 							} @else {
-								<ng-container *ngTemplateOutlet="eventTemplate(); context: {
-									$implicit: event,
-									title: event.title,
-									resourceId: event.resourceId,
-									collapsed: collapsedResources().has(event.resourceId)
-								}"></ng-container>
+								@if (canCollapse()) {
+									<button
+										type="button"
+										class="epochx-toggle"
+										[class.is-collapsed]="item.collapsed"
+										[attr.aria-expanded]="!item.collapsed"
+										[attr.aria-label]="item.row.resource.title"
+										(click)="toggleResource(item.row.resource.id)"
+									>
+										<ng-container [ngTemplateOutlet]="caret" />
+									</button>
+								}
+								<span class="epochx-cell-title">{{ item.row.resource.title }}</span>
 							}
-                        </div>
-						}
-                    </div>
-                </div>
-				}
-
-                <!-- Grouped resources and their events -->
-				@for(group of resourceGroups(); track group.id) {
-                <div class="event-resource-groups w-full">
-                    <div class="group-label h-7.5"></div>
-
-                    <!-- Events for resources in groups -->
-					@if(group.expanded) {
-						@for(resource of getResourcesInGroup(group.id); track resource.id){
-                        <div id="{{resource.id}}" class="event-resource-row relative" 
-						[ngStyle]="{ 'height' : getResourceHeight(resource.id, 'GROUPED') + 'px' }" >
-
-                            <div name="event-lane" class="event-lane absolute top-0 left-0 grid"
-                                [style]="getEventGridStyle(calendarInner.scrollWidth, resourceList.clientWidth)">
-								@if(resource?.availability?.enabled) {
-									@for(time of times(); track time) {
-										<div class="availability-{{time}} h-4.5 text-center text-xs {{getResourceAvailabilityClass(time, resource.id)}}"
-											[ngStyle]="getResourceAvailabilityStyle(time)">
-											<span class="text">
-												{{getAvailabilitySlots(time, resource.id)}}
-											</span>
-										</div>
-									}
-								}
-
-								@for(event of getCalendarEvents(resource.id); track event.id) {
-                                <div #eventGrouped 
-									name="event" 
-									[id]="event.id"
-									[attr.data-resource-id]="resource.id" 
-									[attr.data-lane]="event.lane" 
-									class="event absolute" 
-									[ngStyle]="event.style" 
-									[style.gridRow]="event.lane">
-
-									@if(!eventTemplate() && event.title) {
-										<div class="bg-slate-400 min-h-12 p-1 rounded-sm relative flex items-center shadow-black hover:scale-105 hover:ease-in-out" 
-										[ngClass]="{ 'min-h-7! h-7' : collapsedResources().has(resource.id) }">
-											@if(!collapsedResources().has(resource.id)) {
-												<div class="h-9 w-1 border-amber-500 rounded-sm bg-amber-500 content-[' '] absolute" [style.borderColor]="event.color" [style.backgroundColor]="event.color"></div>
-											}
-											<span class="pl-3.5 text dark:text-white">{{event.title}}</span>
-											<span class="text-xs text">{{event.subTitle}}</span>
-										</div>
-									} @else {
-										<ng-container *ngTemplateOutlet="eventTemplate(); context: {
-											$implicit: event,
-											title: event.title,
-											resourceId: event.resourceId,
-											collapsed: collapsedResources().has(event.resourceId)
-										}"></ng-container>
-									}
-                                </div>
-								}
-                            </div>
-                        </div>
-						}
+						</div>
 					}
-                </div>
 				}
-            </div>
+			</div>
 
-        </div>
+			<div class="epochx-lanes" [style.left.px]="resourceColumnWidth()" [style.width.px]="timelineWidth()">
+				@for (area of offHours(); track $index) {
+					<div class="epochx-off-hours" [style.left.px]="area.left" [style.width.px]="area.width"></div>
+				}
+				<div
+					class="epochx-grid"
+					[style.--_epochx-slot-width.px]="slotWidth()"
+					[style.--_epochx-label-width.px]="labelWidth()"
+				></div>
 
-        <!-- Time indicator line -->
-        <div #timeline class="timeline absolute top-6 h-full z-30 w-5 border-l border-red-500 content-[' '] transition-all duration-300"
-            [style.left.px]="timeLineOffset()"
-            [style.height.px]="timeLineHeight()"
-            [style.top.px]="resourceLabelHeight()">
-            <i class="ph time-indicator relative -top-3 text-red-500!">caret-down</i>
-        </div>
-		}
-    </div>
-	}
+				@for (item of visibleRows(); track item.key) {
+					@if (item.kind === 'group') {
+						<div class="epochx-group-band" [style.top.px]="item.row.top" [style.height.px]="item.row.height"></div>
+					} @else {
+						<div
+							class="epochx-row"
+							[attr.data-resource-id]="item.row.resource.id"
+							[style.top.px]="item.row.top"
+							[style.height.px]="item.row.height"
+						>
+							@for (cell of item.segments; track $index) {
+								<div
+									class="epochx-availability"
+									[class]="cell.segment.cssClass"
+									[style.left.px]="cell.left"
+									[style.width.px]="cell.width"
+									[style.height.px]="item.row.availabilityHeight"
+								>
+									@if (availabilityTemplate(); as template) {
+										<ng-container
+											*ngTemplateOutlet="template; context: { $implicit: cell.segment, resource: item.row.resource }"
+										/>
+									} @else {
+										{{ cell.segment.label }}
+									}
+								</div>
+							}
+
+							@for (card of item.cards; track card.key) {
+								<div
+									class="epochx-event"
+									[class.is-interactive]="eventInteractive()"
+									[attr.role]="eventInteractive() ? 'button' : null"
+									[attr.tabindex]="eventInteractive() ? 0 : null"
+									[attr.aria-label]="eventInteractive() ? card.label : null"
+									[attr.data-event-id]="card.event.id"
+									[attr.data-resource-id]="card.event.resourceId"
+									[style.left.px]="card.left"
+									[style.top.px]="card.top"
+									[style.width.px]="card.width"
+									[style.height.px]="item.row.laneHeight"
+									(click)="activate(card.event)"
+									(keydown)="activateWithKeyboard($event, card.event)"
+								>
+									@if (eventTemplate(); as template) {
+										<ng-container
+											*ngTemplateOutlet="
+												template;
+												context: {
+													$implicit: card.event,
+													title: card.event.title,
+													subTitle: card.event.subTitle,
+													class: card.event.class,
+													color: card.event.color,
+													metadata: card.event.metadata,
+													resourceId: card.event.resourceId,
+													collapsed: item.collapsed,
+												}
+											"
+										/>
+									} @else {
+										<div class="epochx-card" [class]="card.event.class">
+											@if (!item.collapsed) {
+												<span class="epochx-card-bar" [style.background-color]="card.event.color"></span>
+											}
+											<span>{{ card.event.title }}</span>
+											<span class="epochx-card-subtitle">{{ card.event.subTitle }}</span>
+										</div>
+									}
+								</div>
+							}
+						</div>
+					}
+				}
+
+				@if (nowOffset() !== null) {
+					<div class="epochx-now" [style.left.px]="nowOffset()"></div>
+				}
+			</div>
+		</div>
+	</div>
 </div>
-

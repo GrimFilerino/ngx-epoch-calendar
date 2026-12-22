@@ -1,10 +1,13 @@
 import { TimeSlot } from "./../types/"
+import { AvailabilitySegment } from "../layout/contract"
 
 export interface CalendarResource {
     id:             string,
     title:          string,
     groupId?:       string,
     metadata?:      any,
+	/** Ready-made strip cells. Takes precedence over `availability`. */
+	availabilitySegments?: AvailabilitySegment[],
 	availability?:	{
 		enabled: boolean,
 		maxSlots: number,
@@ -66,6 +69,7 @@ export interface CalendarSettings {
 export interface CalendarEventClicked {
     resourceId:     string,
     eventId:        string,
+    event:          CalendarEvent,
 }
 
 
