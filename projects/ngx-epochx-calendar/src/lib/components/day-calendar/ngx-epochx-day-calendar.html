@@ -8,7 +8,7 @@ Copyright (c) 2026 Grimfilerino
     <div #calendarInner class="calendar-inner overflow-scroll relative w-full h-full">
 		@if(times() && resources()){
         <!-- Resource labels -->
-		<div #resourceList class="resources bg w-50 max-content border-b border-t grid-border sticky left-0 z-40">
+		<div #resourceList class="resources bg w-(--resource-width) max-content border-b border-t grid-border sticky left-0 z-40">
             <!-- Top Resoruce Label -->
             <div #resourceTitle class="bg text-center sticky z-9999 top-0">
                 <span class="font-bold text-lg text">{{ resourceLabelText() }}</span>
@@ -76,12 +76,12 @@ Copyright (c) 2026 Grimfilerino
 		</div>
 
         <!-- Events and timeslots -->
-        <div class="timeslot-event-container absolute top-0 left-50" [style.height.px]="resourceList.scrollHeight">
+        <div class="timeslot-event-container absolute top-0 left-(--resource-width)" [style.height.px]="resourceList.scrollHeight">
 
             <!-- Timeslots -->
             <div #timeslots class="timeslots flex flex-row border-b border-t grid-border h-full bg-transparent last:border-r w-full">
 				@for(time of times(); track time) {
-                <div id="timeslot-{{time}}" class="timeslot border-l grid-border shrink-0 w-20" 
+                <div id="timeslot-{{time}}" class="timeslot border-l grid-border shrink-0 w-20 w-min-20 w-max-20" 
 				[ngClass]="{'non-business-hour': (hasBusinessHoursToday() && !getTimeslotBusinessHour(time)) }">
                     <div class="timeslot-label flex items-center justify-center text-sm text-center sticky top-0 bg z-15">
 						@if(shouldTimeLabelBeVisible(time)) {
@@ -100,11 +100,12 @@ Copyright (c) 2026 Grimfilerino
                 <div #eventRow id="{{resource.id}}" class="event-resource-row relative border-t grid-border" 
 				[ngStyle]="{ 'height' : getResourceHeight(resource.id) + 'px' }">
                     <div name="event-lane" class="event-lane absolute top-0 left-0 grid" 
-					[style]="getEventGridStyle(calendarInner.scrollWidth, resourceList.clientWidth)">
+					[style]="getEventGridStyle()">
 						@if(resource?.availability?.enabled) {
 							@for(time of times(); track time) {
 								<div class="availability-{{time}} h-4.5 text-center text-xs"
-									[ngClass]="getResourceAvailabilityClass(time, resource.id)" [ngStyle]="getResourceAvailabilityStyle(time)">
+									[style.gridRow]="1"
+									[ngClass]="getResourceAvailabilityClass(time, resource.id)" [ngStyle]="getGridItemStyle(time)">
 									<span class="text">
 										{{getAvailabilitySlots(time, resource.id)}}
 									</span>
@@ -157,11 +158,11 @@ Copyright (c) 2026 Grimfilerino
 						[ngStyle]="{ 'height' : getResourceHeight(resource.id) + 'px' }" >
 
                             <div name="event-lane" class="event-lane absolute top-0 left-0 grid" 
-                                [style]="getEventGridStyle(calendarInner.scrollWidth, resourceList.clientWidth)">
+                                [style]="getEventGridStyle()">
 								@if(resource?.availability?.enabled) {
 									@for(time of times(); track time) {
 										<div class="availability-{{time}} h-4.5 text-center text-xs {{getResourceAvailabilityClass(time, resource.id)}}"
-											[ngStyle]="getResourceAvailabilityStyle(time)">
+											[ngStyle]="getGridItemStyle(time)">
 											<span class="text">
 												{{getAvailabilitySlots(time, resource.id)}}
 											</span>

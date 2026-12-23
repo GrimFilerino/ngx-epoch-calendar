@@ -11,8 +11,8 @@ import { TimeSlot } from "../types/index"
  * @author Grimfilerino
 */
 export function convertDateToTimeslot(date: Date): TimeSlot {
-    let timeslot = DateTime.fromJSDate(date).toFormat("HH:mm") as TimeSlot;
-    return timeslot;
+	let timeslot = DateTime.fromJSDate(date).toFormat("HH:mm") as TimeSlot;
+	return timeslot;
 }
 
 
@@ -26,15 +26,15 @@ export function convertDateToTimeslot(date: Date): TimeSlot {
  * @author Grimfilerino
 */
 export function convertTimeSlotToDate(timeslot: TimeSlot, day: string): Date {
-    let date: Date = DateTime.fromISO(`${day}T${timeslot}`).toJSDate();
-    return date;
+	let date: Date = DateTime.fromISO(`${day}T${timeslot}`).toJSDate();
+	return date;
 }
 
 let padTime = (number: number): string => {
-    if (number == 0) {
-        return '00';
-    }
-    return number < 10 ? `0${number}` : `${number}`;
+	if (number == 0) {
+		return '00';
+	}
+	return number < 10 ? `0${number}` : `${number}`;
 };
 
 /**
@@ -50,7 +50,7 @@ let padTime = (number: number): string => {
  */
 export function addDurationToTimeslot(duration: number, time: TimeSlot): TimeSlot {
 	const [startHour, startMinute] = time.split(':').map(Number);
-	let totalMinutes = startHour*60 + startMinute;
+	let totalMinutes = startHour * 60 + startMinute;
 
 	totalMinutes += duration;
 
@@ -58,4 +58,20 @@ export function addDurationToTimeslot(duration: number, time: TimeSlot): TimeSlo
 	let minutes = totalMinutes % 60;
 
 	return `${padTime(hour)}:${padTime(minutes)}` as TimeSlot;
+}
+
+
+/**
+ *
+ *	@summary Converts a timeslot to minutes 
+ *	
+ *	@param time - a timeslot 
+ *	
+ *	@returns timeslot as minutes
+ *
+ *	@author Grimfilerino
+ */
+export function toMinutes(time: TimeSlot | string): number {
+	const [hour, minute] = time.split(':').map(Number);
+	return hour * 60 + minute;
 }

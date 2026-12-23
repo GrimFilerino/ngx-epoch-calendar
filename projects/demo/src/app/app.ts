@@ -89,9 +89,14 @@ export class App {
 			"tue": {
 				startTime: "08:00",
 				endTime: "17:00",
+			},
+			"wed": {
+				startTime: "08:00",
+				endTime: "17:00",
 			}
 		},
-		enableResourceCollapse: true
+		enableResourceCollapse: true,
+		hideHoursOutsideBusinessHours: true
 	}
 
 	@ViewChild("calendar", { static: false }) calendar!: NgxEpochxDayCalendar;

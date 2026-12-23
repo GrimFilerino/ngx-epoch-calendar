@@ -25,6 +25,8 @@ Copyright (c) 2026 Grimfilerino
 		--full-color:#9b111e;
 		--free-color:#228b22;
 		--business-color: #99999950;
+
+		--resource-width: 200px;
 	}
 
 	.epochx-calendar {

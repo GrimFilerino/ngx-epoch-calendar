@@ -52,14 +52,15 @@ export interface CalendarBusinessHours {
 }
 
 export interface CalendarSettings {
-    timezone:				string,
-    locale:					string,
-    resourceLabelText?:		string,
-    timeslotInterval?:		number,
-    timeslotLabelInterval?: number,
-    businessHours?:			CalendarBusinessHours,
-    design?:				CalendarDesign,
-	enableResourceCollapse?: boolean,
+    timezone:							string,
+    locale:								string,
+    resourceLabelText?:					string,
+    timeslotInterval?:					number,
+    timeslotLabelInterval?:				number,
+    businessHours?:						CalendarBusinessHours,
+	hideHoursOutsideBusinessHours?:		boolean
+    design?:							CalendarDesign,
+	enableResourceCollapse?:			boolean,
 }
 
 
