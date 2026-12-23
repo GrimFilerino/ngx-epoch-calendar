@@ -8,8 +8,8 @@
     "noPropertyAccessFromIndexSignature": true,
     "noImplicitReturns": true,
     "paths": {
-      "my-calendar": [
-        "./dist/my-calendar"
+      "ngx-epochx-calendar": [
+        "./dist/ngx-epochx-calendar"
       ]
     },
     "noFallthroughCasesInSwitch": true,
@@ -29,10 +29,10 @@
   "files": [],
   "references": [
     {
-      "path": "./projects/my-calendar/tsconfig.lib.json"
+      "path": "./projects/ngx-epochx-calendar/tsconfig.lib.json"
     },
     {
-      "path": "./projects/my-calendar/tsconfig.spec.json"
+      "path": "./projects/ngx-epochx-calendar/tsconfig.spec.json"
     },
     {
       "path": "./projects/demo/tsconfig.app.json"

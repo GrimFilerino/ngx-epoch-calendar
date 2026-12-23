@@ -8,7 +8,7 @@ import { CalendarEvent, CalendarEventClicked, CalendarResource, CalendarResource
 import { CommonModule } from '@angular/common';
 import { FormatTimeSlotPipe } from '../../pipes/format';
 import { TimeSlot } from '../../types';
-import { addDurationToTimeslot, padTime } from '../../utils';
+import { addDurationToTimeslot } from '../../utils';
 import { DateTime } from 'luxon';
 
 export const MINUTES_IN_A_DAY = 1440;
@@ -341,7 +341,7 @@ export class NgxEpochxDayCalendar implements OnInit, AfterViewInit, OnDestroy {
 				millisecond: 0,
 			});
 
-			this.todaysBusinessHours[time] = (startDate <= currentDate && endDate >= currentDate);
+			this.todaysBusinessHours[time] = (startDate <= currentDate && endDate > currentDate);
 		}
 	}
 
